@@ -237,3 +237,7 @@ With `REMIXMATE_LICENSE_ENFORCE=1`, catalog ingest admits only CC0, public domai
 ## License and credits
 
 MIT, see [LICENSE](LICENSE). Built by [Aditya Chunduri](https://github.com/Chunduri-Aditya). Use "Cite this repository" on GitHub, which reads `CITATION.cff`. Release history is in [CHANGELOG.md](CHANGELOG.md).
+
+## How this was built
+
+Built with AI coding agents as a supporting tool. The architecture, the thinking and the planning are mine.
