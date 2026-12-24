@@ -1183,7 +1183,7 @@ _Ranked problems found while mapping the repo at `72e2368`, for the fix passes t
 ### OPS-16 pages.yml is still dispatchable but its origin is blocked by CORS
 
 - Severity: low. Evidence: unproven.
-- Where: `.github/workflows/pages.yml::on.workflow_dispatch` (line 25): `workflow_dispatch:`
+- Where: `.github/workflows/pages.yml::on.workflow_dispatch` (line 18): `workflow_dispatch:`
 - Symptom: The workflow builds a GitHub Pages frontend that talks to a local API, but cors.py's _LEGACY_BLOCK strips chunduri-aditya.github.io from the allowed origins.
 - Impact: A manual dispatch deploys a frontend that cannot call the API; the path is dead.
 - Fix sketch: Delete pages.yml or move it to archive/.

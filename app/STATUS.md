@@ -1,22 +1,22 @@
 # Hosted migration status
 
 Where the `hosted-app` branch stands against `app/DEPLOYMENT_PLAN.md`. This is the
-delta on top of `PROJECT_OVERVIEW.md`, not a recap. Every number below comes from a
+delta on top of the single user app (`README.md`), not a recap. Every number below comes from a
 command named beside it; test counts are `grep -c "def test_" <file>` for Python and
 the per file count `npx vitest run` prints for the frontend.
 
 ## One line
 
 Phases 0 to 8 are done in code and Phase 9 hardening has landed on `hosted-app`:
-`git rev-list --count main..2cc961d` prints 56, and
+`git rev-list --count main..2cc961d` printed 56 before the merge into `main`, and
 `git rev-list --count fb1a5f9..2cc961d` prints 27 for the hardening run. Local
 gates G1 to G3 are green at `bd1c446` (full suite 1960 passed and 1 skipped,
 frontend 138 vitest tests, ruff clean). The CI replica in a fresh venv was red on one test
 that needs `nltk` (only in the `wordplay` extra); `scripts/core/wordplay.py` now defines
 the guard flag without `nltk`, and the replica is green. Nothing is deployed: the Supabase project, the Hetzner box, Cloudflare
 Pages, SMTP, a managed Postgres run and a catalog of at least 5 tracks are operator
-pending, and the branch is unpushed
-(`git rev-list --count origin/hosted-app..2cc961d` prints 27).
+pending. The branch is pushed and merged into `main`
+(`git merge-base --is-ancestor origin/hosted-app origin/main` exits 0).
 
 ## Phase ledger
 
@@ -112,14 +112,12 @@ and unit flag tests), not only the tests each commit added.
 - **Managed Postgres.** No hosted instance. The container path was not rerun in this
   pass (`docker info` exits 1), and the Docker image build is unverified for the same
   reason.
-- **Push, CI on a PR, merge.** At `2cc961d`, `hosted-app` is 27 commits ahead of
-  `origin/hosted-app` and 56 ahead of `main`; CI has not run on the hardened branch.
+- **CI on a PR.** No run is recorded in this file.
 - **Catalog below the floor.** `ls catalog` lists 3 tracks against a floor of 5. Every
   ccMixter content download fails: `grep -c "403 Client Error: Forbidden"` over the
   ingest log in the backups directory prints 56.
-- **Library full mixes.** `find library -maxdepth 2 -name full_enhanced.wav` finds 5
-  files across 588 song folders; a prune call during the hosted checks removed the rest
-  and they have no backup. Renders, recommend and the index read stems.
+- **Library full mixes.** Most local `full_enhanced.wav` files were removed by a prune
+  call and have no backup. Renders, recommend and the index read stems.
 - **Frontend advisory.** `npm audit --omit=dev` reports 2 moderate findings in
   `react-router` (`GHSA-wrjc-x8rr-h8h6`, `GHSA-337j-9hxr-rhxg`); the fix is the
   `react-router-dom` 7 major.
@@ -131,8 +129,6 @@ and unit flag tests), not only the tests each commit added.
   once, and a fade on a truncated last song in chain renders (the two song path fades
   a truncated song B at `scripts/api/task_modules/remix.py:436`; the chain loader at
   `:566` applies no fade).
-- **Licence file.** `LICENSE` is MIT in a private repo meant for sale; a proprietary
-  notice is undecided.
 - The v1 catalog fills from ccMixter and Internet Archive only. FMA and Musopen are
   descoped on purpose, not a gap; `classify_license` still knows both.
 
@@ -140,4 +136,4 @@ and unit flag tests), not only the tests each commit added.
 
 - `app/DEPLOYMENT_PLAN.md`: the phase roadmap and per phase verify blocks
 - `app/deploy/PROVISION.md`: the operator runbook for the pending live steps
-- `PROJECT_OVERVIEW.md`: capability map for the single user app
+- `README.md`: what the single user app does

@@ -40,12 +40,11 @@ _Milestones for the `hosted-app` branch, one at a time. Committed. No dates: a b
 - [x] Commits `52cd9ad` to `2cc961d`; the table in `app/STATUS.md` "Phase 9: hardening" names the guarding test per commit and marks the CI, image, `pre-commit`, dependency bump, proxy flag, docs and ruff commits as guarded only by a gate or by nothing. Last recorded gate results: `app/STATUS.md` "Green bar right now" (measured at `bd1c446`, not rerun for this file).
 
 ## Now
-Open decisions recorded in `app/STATUS.md` ("Honest gaps") and `SHOWCASE.md` ("Branches", "Known gaps"). None is a code change the agent can make alone.
+Open decisions recorded in `app/STATUS.md` ("Honest gaps"). None is a code change the agent can make alone.
 
 - [ ] Catalog source: ccMixter refuses every content download, so growing the catalog needs another fetch path or source.
 - [ ] Provisioning: Supabase, the VPS, DNS, Cloudflare Pages, SMTP and managed Postgres are operator work with a monthly cost.
-- [ ] Push `hosted-app`, run CI on a PR, merge. `main` still carries the old download path with no auth and is not merged with `hosted-app`.
-- [ ] Licence file: `LICENSE` is MIT in a private repo meant for sale; a proprietary notice is undecided.
+- [x] `hosted-app` is merged into `main`. Evidence: `app/STATUS.md`, "One line".
 - [ ] Frontend advisory: the `npm audit` findings in `react-router` are fixed only by the `react-router-dom` 7 major.
 - [ ] Torch upgrade: `requirements.txt` pins `torch` and `torchaudio` together, coupled to Demucs.
 - [ ] Library full mixes: a prune call during the hosted checks removed most `full_enhanced.wav` files with no backup; renders, recommend and the index read stems. Route guard: OPS-02, UI-07.

@@ -238,8 +238,8 @@ def optimize_setlist(req: OptimizeRequest):
     """
     Optimise a JSON track list into the ideal DJ play order.
 
-    Uses weighted greedy search (harmonic + BPM + energy arc) with optional
-    Markov chain refinement and wordplay lyric bonus.
+    Uses weighted greedy search (harmonic + BPM + energy arc) with an optional
+    wordplay lyric bonus.
     """
     from scripts.core.setlist_planner import SetlistPlanner
 

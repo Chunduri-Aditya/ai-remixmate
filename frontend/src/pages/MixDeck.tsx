@@ -516,7 +516,7 @@ export default function MixDeck() {
         <div>
           <h1 className="page-base__title font-display">Mix Deck</h1>
           <p className="page-base__sub text-muted">
-            Harmonic matching · stem-aware crossfade · broadcast-mastered output
+            Harmonic matching · stem aware crossfade · mastered to a loudness target
           </p>
         </div>
       </header>
@@ -680,7 +680,7 @@ export default function MixDeck() {
               Load two tracks to start mixing
             </p>
             <p className="text-muted" style={{ fontSize: 'var(--text-sm)' }}>
-              Pick a song in each deck — the engine will lock their downbeats, match tempo, and fade stems independently.
+              Pick a song in each deck. The engine matches their tempo. When both songs have stems and fit well enough, it fades each stem on its own curve.
             </p>
           </div>
         )}

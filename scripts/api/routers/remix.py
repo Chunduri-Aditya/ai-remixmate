@@ -189,8 +189,8 @@ def dj_chain(req: DJChainRequest, background_tasks: BackgroundTasks = None):
     """
     Render a continuous N-song DJ mix chain (2–8 songs).
 
-    All songs are pre-warped to Song 1's BPM and stitched with phrase-locked
-    transitions. Returns a single WAV containing the full chain mix.
+    All songs are stretched toward Song 1's BPM and joined by a transition at
+    every song change. Returns a single WAV containing the full chain mix.
     """
     _check_job_cap()
     for name in req.songs:

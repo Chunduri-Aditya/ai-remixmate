@@ -993,7 +993,7 @@ class DJEngine:
 
         if correction:
             log.info(
-                "Beat-grid lock: %+d samples (%+.1f ms) — bars stay locked at 0 mark",
+                "Bar grid phase shift: %+d samples (%+.1f ms)",
                 correction, correction * 1000.0 / sr,
             )
 
@@ -1231,7 +1231,7 @@ class DJEngine:
                 correction += bar_samples
             if correction:
                 log.info(
-                    "Chain beat-grid lock [%d→%d]: %+d samples (%+.1f ms)",
+                    "Chain bar grid phase shift [%d→%d]: %+d samples (%+.1f ms)",
                     i + 1, i + 2, correction, correction * 1000.0 / sr,
                 )
             b_start = max(0, entry_sample_b + correction)

@@ -46,18 +46,18 @@ with status 2.
 
 ## Commands
 
-**Backend tests** (collected counts from `pytest --collect-only -q` on 2026-09-30 at `bd1c446`):
+**Backend tests:**
 ```bash
-pytest                                                    # full suite, 1961 tests
+pytest                                                    # full suite
 pytest -m "not dj_analysis"                               # skip librosa/numba dependent tests
 pytest -m "not dj_analysis and not integration" \
-  --ignore=tests/e2e_test_suite.py --ignore=tests/test_audio_source.py   # 1759 tests, safe on any machine
-pytest tests/test_behavioral.py                           # 48 behavioral tests (asserts what you hear)
+  --ignore=tests/e2e_test_suite.py --ignore=tests/test_audio_source.py   # safe on any machine
+pytest tests/test_behavioral.py                           # behavioral tests (asserts what you hear)
 pytest tests/test_foo.py::TestClass::test_name            # single test
 bash tests/smoke_e2e.sh                                   # live smoke test (API must already be running on :8000)
 ```
-The suite holds 1102 `def test_` functions (`grep -rc "def test_" tests --include='*.py'`; 1100 at `aef279f`); the
-collected count is higher because of parametrized cases. Tests requiring librosa are marked
+`pytest --collect-only -q` prints the current count, parametrized cases included.
+Tests requiring librosa are marked
 `@pytest.mark.dj_analysis` and auto skip (see `tests/conftest.py`) when librosa or numba fails to
 initialize, which happens on some machines because of numba cache issues; that is not a real
 failure. Tests marked `integration` start the full FastAPI app through `TestClient`.
@@ -95,10 +95,10 @@ engine fixes into it. `current` is the live `dj_engine.py` path described below 
 setlist planning and library metadata always use the current modules. Job results carry an
 `engine` field naming the path that rendered them.
 
-**Beat grid lock.** `dj_engine.py` computes bar grid phases at cue points and applies a sample
-level correction clamped to half a bar either way. The entry sample index compensates for the
-stretch ratio: `entry_sample_b = int(plan.entry_time_b * sr / safe_ratio)`, then
-`_clamp_entry_sample()`.
+**Bar grid phase step (open defect MX-03).** `dj_engine.py` computes bar grid phases at cue points
+and applies a sample level correction clamped to half a bar either way. The entry sample index
+compensates for the stretch ratio: `entry_sample_b = int(plan.entry_time_b * sr / safe_ratio)`,
+then `_clamp_entry_sample()`.
 
 **Stem aware crossfade.** When Demucs stems exist, each stem fades on its own envelope. `bass`
 gets a dedicated swap ramp (`_stem_bass_ramp()`, a true stem level cosine taper mute at the swap

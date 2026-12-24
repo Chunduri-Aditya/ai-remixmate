@@ -77,8 +77,8 @@ scoped around, and CI runs `ruff check .`.
 
 Before the `hosted-app` branch, ai-remixmate was a single user local app: FastAPI single-process, in-process
 `ThreadPoolExecutor(2)` + SQLite job store (`api.workers: 1` is load-bearing), a
-69 GB library on plain filesystem, **no auth on any endpoint**, and a YouTube
-downloader pulling commercial audio as a first class feature (`main` still has it). Its own docs said it was
+local library on the plain filesystem, **no auth on any endpoint**, and a
+downloader that this branch removed. Its own docs said it was
 "not appropriate as-is for a production service." The intended "deployment" then
 was a static React build on a free static page host that calls
 `http://localhost:8000` on the user's own machine. (This section records the

@@ -1,6 +1,18 @@
 # AI RemixMate
 
-A local DJ transition and set renderer: point it at a folder of your own music, pick two songs, and it renders a beat matched, key aware transition between them, or a continuous mix of up to eight.
+A local DJ app in Python and React. It scans a folder of your own music, then renders a tempo matched, key aware transition between two songs, or one continuous mix of 2 to 8 songs.
+
+- **Measured on a mix of two synthetic click tracks:** a mastering fix moved loudness from -16.78 to -14.06 LUFS (target -14). No listening test was done.
+- **Open defect:** song B can enter off song A's downbeat ([MX-03](docs/agents/BACKLOG.md)).
+- **State:** never deployed. It renders files on your machine and has no live deck control.
+
+Needs Python 3.12, Node 22 and ffmpeg:
+
+```bash
+git clone https://github.com/Chunduri-Aditya/ai-remixmate.git && cd ai-remixmate
+./start.sh setup && ./start.sh scan ~/Music/my-set --stems --analyze
+./start.sh
+```
 
 ![Python](https://img.shields.io/badge/python-3.12-blue) ![License](https://img.shields.io/badge/license-MIT-green) [![CI](https://github.com/Chunduri-Aditya/ai-remixmate/actions/workflows/ci.yml/badge.svg)](https://github.com/Chunduri-Aditya/ai-remixmate/actions/workflows/ci.yml)
 
@@ -8,21 +20,13 @@ The audio engine and API are Python (FastAPI, librosa, Demucs). The web UI is Re
 
 ![Scan a folder, pick two tracks in Mix Deck, render the transition and play it](docs/media/demo.gif)
 
-*Silent recording of the real app. It opens on an empty library. Between the first two scenes, `./start.sh scan "My Music" --stems --analyze` ran in a terminal on a folder of two CC0 tracks ("Cusps" and "Test Flight" by Joel Putman, from the Internet Archive). The rest shows the library filled, both tracks loaded in Mix Deck, a 16 bar render and playback. Frames are shown at a fixed pace, so the render looks faster than its real 1 minute 16 seconds.*
+*Silent recording of the app with two CC0 tracks ("Cusps" and "Test Flight" by Joel Putman, from the Internet Archive). The scan ran in a terminal between the first two scenes. The render took 1 minute 16 seconds; the recording shows it faster. The recording shows older text and one open defect: the Camelot wheel lights the wrong segments (UI-01), and the app no longer says that it locks the downbeats (MX-03 is open) or that the output is broadcast mastered.*
 
 ---
 
 ## Quick start
 
-Requirements: Python 3.12, Node 22, ffmpeg (Docker is optional). On macOS: `brew install python@3.12 node@22 ffmpeg`; `node@22` needs a PATH line, see [PREREQUISITES.md](PREREQUISITES.md).
-
-```bash
-git clone https://github.com/Chunduri-Aditya/ai-remixmate.git && cd ai-remixmate
-./start.sh setup
-./start.sh
-```
-
-`./start.sh setup` creates `.venv`, installs the Python packages (runtime and test, including torch and Demucs, a large download) and the npm packages. `./start.sh` then starts the API and the React UI and opens the UI in your browser unless you pass `--no-open`. It installs again only when packages are missing or the dependency files changed. The library starts empty: add songs with `./start.sh scan <folder>` (see "Add your music"). Rendered mixes are deleted after 30 days or beyond 50 mixes, so copy any you want to keep. Test commands are in the Tests section.
+The commands at the top of this page install the app, import a folder and start it. Docker is optional. On macOS: `brew install python@3.12 node@22 ffmpeg`; `node@22` needs a PATH line, see [PREREQUISITES.md](PREREQUISITES.md).
 
 Ports: `REMIXMATE_API_PORT` (default 8000) and `REMIXMATE_UI_PORT` (default 5173) move the two servers, for example `REMIXMATE_API_PORT=8765 REMIXMATE_UI_PORT=5199 ./start.sh`. Use the same variables with `./start.sh stop`. `start.sh` stops only its own listeners and exits when another program holds a port.
 
@@ -35,6 +39,8 @@ Other modes (from `start.sh`):
 ./start.sh --dev              # API with --reload
 ./start.sh stop               # stop this app's API and UI listeners
 ```
+
+`./start.sh setup` creates `.venv`, installs the Python packages (runtime and test, including torch and Demucs, a large download) and the npm packages. `./start.sh` then starts the API and the React UI and opens the UI in your browser unless you pass `--no-open`. It installs again only when packages are missing or the dependency files changed. The library starts empty: add songs with `./start.sh scan <folder>` (see "Add your music"). Rendered mixes are deleted after 30 days or beyond 50 mixes, so copy any you want to keep. Test commands are in the Tests section.
 
 The API binds to `127.0.0.1` by default. Then open:
 
@@ -60,7 +66,7 @@ docker compose up
 
 Each `mp3`, `flac`, `wav`, `m4a`, `ogg` or `aiff` file under the folder (searched recursively; hidden files and dot folders are skipped) becomes `library/<name>/full.wav`, mono at 44.1 kHz, converted with ffmpeg. The name is the file name without its extension. Non ASCII names such as "Café del Mar" are kept.
 
-- `--stems` runs Demucs and writes `vocals.wav`, `drums.wav`, `bass.wav` and `other.wav` beside `full.wav`. The first run downloads the `htdemucs` weights (one 84.1 MB checkpoint file) into the torch cache. One measured run: a 2:46 CC0 MP3 took 37.4 s wall on an Apple Silicon Mac. Stems are optional. Without them the engine renders the transition on the full mixes, with no stem blend.
+- `--stems` runs Demucs and writes `vocals.wav`, `drums.wav`, `bass.wav` and `other.wav` beside `full.wav`. The first run downloads the `htdemucs` weights (one 84.1 MB checkpoint file) into the torch cache. Stems are optional. Without them the engine renders the transition on the full mixes, with no stem blend.
 - `--analyze` runs the song analysis (tempo, key, structure) and caches `meta.json` and `analysis.json`, which the library views, recommendations and setlist planning read. A render analyses the loaded audio fresh either way.
 - A rescan skips songs already present. A song whose `full.wav` or any stem already exists is reported as "already in library" and is not converted again. Scan compares names, not contents, so a different file with the same name also reads as already present.
 - A file that fails to convert is reported on one line and the scan continues.
@@ -73,11 +79,12 @@ Your files stay where they are. Scan reads them and writes copies under `library
 `scripts.download` pulls Creative Commons or public domain tracks from ccMixter or the Internet Archive, classifies the licence, separates stems and runs analysis:
 
 ```bash
-.venv/bin/python -m scripts.download --source ccmixter "glitch hop" --search-only
-REMIXMATE_LICENSE_ENFORCE=1 .venv/bin/python -m scripts.download --source ccmixter "glitch hop" --pick 2
+.venv/bin/python -m scripts.download --source archive "netlabel downtempo" --search-only
 ```
 
 With `REMIXMATE_LICENSE_ENFORCE=1` the licence gate rejects tracks that are not CC0, public domain or CC BY. `--help` lists every option.
+
+Every ccMixter download failed with HTTP 403 in the last recorded ingest run, see [app/STATUS.md](app/STATUS.md). Use the Internet Archive source.
 
 ---
 
@@ -96,8 +103,8 @@ Around the renderer: library search and crates, recommendations, Camelot key cha
 The live engine is `scripts/core/dj_engine.py` with its planner in `scripts/core/dj_analysis.py`. These steps describe the `current` engine, which `config.yaml` selects with `dj.mixing_engine: current`; `classic` runs the frozen engine in `scripts/core/classic_engine/` and masters to -8 LUFS. A `POST /dj-remix` runs these steps in `scripts/api/task_modules/remix.py::task_dj_remix`. Function level detail is in [docs/agents/MIXING_MAP.md](docs/agents/MIXING_MAP.md) and the music theory is in [docs/DJ_THEORY.md](docs/DJ_THEORY.md).
 
 1. **Load.** `scripts/core/audio_source.py::load_source_audio` reads `full.wav` (falling back to `full_enhanced.wav`, then to the sum of the stems) as mono 44.1 kHz, capped at `remix.max_song_seconds` (180 s in `config.yaml`).
-2. **Beat and bar grid.** `scripts/core/dj_analysis.py::analyze_structure` runs a beat tracker (`scripts/core/beat_tracker.py`): Beat This when that package is installed, librosa otherwise (with the default `analysis.beat_backend` of `auto`). Bars are groups of four beats counted from the first detected beat.
-3. **Tempo.** On the librosa backend, `refine_bpm_from_beats` first replaces the coarse tempo with the mean of the inlier beat intervals (it keeps the coarse tempo when the intervals are too ragged). `resolve_bpm_octave` then picks between that tempo and its double or half using onset autocorrelation weighted by a prior centred on 122 BPM, searching a 70 to 180 range. The Beat This backend takes the median beat interval and runs only the octave step.
+2. **Beat and bar grid.** `scripts/core/dj_analysis.py::analyze_structure` runs a beat tracker (`scripts/core/beat_tracker.py`). With the packages in `requirements.txt` it uses librosa. Bars are groups of four beats counted from the first detected beat.
+3. **Tempo.** On the librosa backend, `refine_bpm_from_beats` first replaces the coarse tempo with the mean of the inlier beat intervals (it keeps the coarse tempo when the intervals are too ragged). `resolve_bpm_octave` then picks between that tempo and its double or half using onset autocorrelation weighted by a prior centred on 122 BPM, searching a 70 to 180 range.
 4. **Sections and phrases.** `analyze_structure` labels each stretch as intro, verse, build, drop, chorus, break or outro from per bar loudness and brightness. It finds phrase boundaries from a chroma self similarity matrix and snaps them to the bar grid.
 5. **Key and compatibility.** `scripts/core/key_detection.py::detect_key` estimates the key by Krumhansl style correlation and maps it to a Camelot code (A minor is 8A, C major is 8B). `plan_transition` scores the harmonic fit of the two keys. `pitch_shift_for_camelot` returns 0 when the keys are compatible and otherwise the smallest shift of up to 3 semitones that makes Song B compatible with A (0 if none fits). Only the stem blend path applies it, and it transposes all of Song B's stems and its full mix.
 6. **Cue points.** `plan_transition` picks an exit point in A and an entry point in B at phrase boundaries, so the window starts where a phrase starts. The default length is 16 bars, or 8 when the two tempos differ by more than 8 percent. When the harmonic score is under 0.35 and the window is 16 bars or longer, it is cut to 8. With `dj.spectral_matching` on, `scripts/core/spectral_matching.py::choose_entry_bar` may move B's entry bar to the phrase start whose spectrum best follows A's outro, weighted by how well B's drop lines up with the window.
@@ -115,7 +122,7 @@ Set ordering (`scripts/core/setlist_planner.py::transition_cost`) scores each po
 
 ### Worked example: 120 BPM into 124 BPM
 
-Two click tracks, one at 120 BPM and one at 124, are scanned. The tracker reads them as 120.0 and 124.0. The stretch ratio is 120 / 124, about 0.968, so B is slowed by about 3 percent to sit on A's grid. That is farther than 0.02 from 1, so the stretch runs. A `POST /dj-remix` render of the pair came out at 105.98 s against a planned 106 s, at -14.06 LUFS integrated against the -14 target, with true peak at or under -1.0 dBTP. A mix of real CC0 music measured -14.39 LUFS once, which no test covers. The click track test `tests/test_scan_mix_e2e.py` asserts tempos within 1 BPM of 120 and 124, length within 1 s of the plan and loudness within 1 LU of the target. The exact readings and the true peak above come from a separate probe run and are not asserted by the test.
+Two click tracks, one at 120 BPM and one at 124, are scanned. The tracker reads them as 120.0 and 124.0. The stretch ratio is 120 / 124, about 0.968, so B is slowed by about 3 percent to reach A's tempo. That is farther than 0.02 from 1, so the stretch runs. A `POST /dj-remix` render of the pair came out at 105.98 s against a planned 106 s, at -14.06 LUFS integrated against the -14 target, with true peak at or under -1.0 dBTP. Before the mastering fix the same pair measured -16.78 LUFS. The click track test `tests/test_scan_mix_e2e.py` asserts tempos within 1 BPM of 120 and 124, length within 1 s of the plan and loudness within 1 LU of the target. The exact readings and the true peak above come from a separate probe run and are not asserted by the test.
 
 ---
 
@@ -164,7 +171,7 @@ npx eslint . --max-warnings 0
 npx vite build
 ```
 
-At commit `c5bc599` the Python CI subset passed 1,966 tests (1 skipped), the `dj_analysis` group 108 and vitest 144, locally and in CI. Counts shift as tests are added, so run the commands for the current number.
+CI runs these groups on every pull request and on every push to `main`. Run the commands for the current counts.
 
 `tests/test_scan_mix_e2e.py` is the end to end check. It scans two synthetic click tracks at 120 and 124 BPM into an isolated library, confirms the tempos read within 1 BPM of 120 and 124, renders them through `POST /dj-remix`, and asserts that the mix file exists, its length is within 1 s of the plan, and its loudness is within 1 LU of the target. It also checks that a wrong tempo fails the tempo gate. Tests point the data and outputs folders at a throwaway directory, so a test run does not write into your real `outputs/` or `data/`.
 
@@ -199,7 +206,7 @@ Rendered mixes are not permanent: the retention sweep deletes old sessions after
 - No real time playback or DJ deck control. It renders files and plays the finished result.
 - Demucs is slow on CPU. Stems are optional for that reason.
 - Stems are loudness normalised per stem by design, so they do not sum back to `full.wav`.
-- Set renders (`POST /dj-chain`) master to a fixed -8 LUFS that the -1 dBTP ceiling cannot reach. They land about 2.8 LU short of it. Single transitions use the -14 target from `config.yaml`.
+- Set renders (`POST /dj-chain`) master to a fixed -8 LUFS that the -1 dBTP ceiling cannot reach. They land short of it. Single transitions use the -14 target from `config.yaml`.
 - The library index has no lock against a scan running while the API writes to it. Do not scan while the API is busy.
 - Auto sequence orders songs you picked. It does not generate a mix from the whole library.
 - Hosted multi user mode is built in code but not deployed.
@@ -207,6 +214,9 @@ Rendered mixes are not permanent: the retention sweep deletes old sessions after
 ## Known issues
 
 - Song B can enter up to half a bar off song A's downbeat, because the bar phase correction measures each cue from the start of its file instead of from the beat grid (MX-03).
+- When the two tempos are within 2 percent, song B is not stretched, but its entry point is still shifted, so it can start off its planned phrase (MX-02).
+- `POST /compatibility` gives a relative major and minor pair a key score of 0 (MX-04).
+- The Camelot wheel picture lights the wrong segments (UI-01).
 
 The full list, with severity and fix sketches, is in [docs/agents/BACKLOG.md](docs/agents/BACKLOG.md).
 
@@ -220,7 +230,7 @@ A multi user mode (Supabase auth, Postgres, a CC licensed catalog) is built in c
 
 ## Legal
 
-Catalog ingest admits only CC0, public domain and CC BY tracks (`scripts/core/license.py`), enforced with `REMIXMATE_LICENSE_ENFORCE=1`. Each catalog song keeps a `license.json`, and rendered mixes carry a `CREDITS.txt`. Your own music stays on your machine, and hosted mode is built to serve the catalog, not `library/`.
+With `REMIXMATE_LICENSE_ENFORCE=1`, catalog ingest admits only CC0, public domain and CC BY tracks (`scripts/core/license.py`). Without the flag the gate only warns. Each catalog song keeps a `license.json`, and rendered mixes carry a `CREDITS.txt`. Your own music stays on your machine, and hosted mode is built to serve the catalog, not `library/`.
 
 ---
 

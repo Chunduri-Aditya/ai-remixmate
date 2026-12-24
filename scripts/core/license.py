@@ -249,7 +249,7 @@ def license_enforce_enabled() -> bool:
     """
     Whether the catalogue-ingest pipeline should hard-reject non-publishable tracks.
 
-    Off by default so a local dev library (full of youtube_tos tracks) still
+    Off by default so a local dev library without license records still
     loads; set REMIXMATE_LICENSE_ENFORCE=1 for ingest and in production.
     """
     return os.environ.get("REMIXMATE_LICENSE_ENFORCE", "").strip().lower() in ("1", "true", "yes")

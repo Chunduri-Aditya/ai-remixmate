@@ -270,7 +270,7 @@ Preview parity: the preview loads whole files at A's native rate while the full 
 
 - `scripts/core/dj_engine.py::_time_stretch` clamps through `scripts/core/dj_engine.py::_safe_ratio` to [`_MIN_STRETCH`, `_MAX_STRETCH`] (0.5 to 2.0; non finite or non positive becomes 1.0), warns near a bound (an octave error signature), and returns the input unchanged when the ratio is within 0.02 of 1 (MX-23). Otherwise `scripts/core/gpu.py::gpu_time_stretch`, then librosa.
 - Entry index: `entry_time_b * sr / ratio`, then `scripts/core/dj_engine.py::_clamp_entry_sample` backs the entry up so a full window exists. The division happens even inside the no stretch band (MX-02); `render_chain` has the same arithmetic.
-- Grid lock: B moves by the difference of the two bar phases, each measured from sample 0 of its file, wrapped to half a bar. Since both cues are already tracker bar starts, a nonzero correction moves B off its own bar start (MX-03). The block is copied in all three renderers; `DEVELOPING.md` "Beat grid lock" describes it without this caveat.
+- Grid lock: B moves by the difference of the two bar phases, each measured from sample 0 of its file, wrapped to half a bar. Since both cues are already tracker bar starts, a nonzero correction moves B off its own bar start (MX-03). The block is copied in all three renderers; `DEVELOPING.md` "Bar grid phase step" describes the arithmetic.
 - `tempo_shift_ratio` is `bpm_a / bpm_b` and only B is stretched. The classic engine had this inverted until e251f22 (see "Engine selection").
 - GPU stretch: runs only when torch imports and `scripts/core/gpu.py::get_device` is not `cpu` (`REMIXMATE_DEVICE` overrides). On MPS it raises and falls back to librosa silently (MX-59). Also used by `scripts/core/instrument_lab.py`, `scripts/core/musical_analysis.py` and `scripts/core/real_optimizer.py`.
 
@@ -458,9 +458,7 @@ CI (`.github/workflows/ci.yml`) runs pytest twice: once with `-m "not dj_analysi
 LUFS targets: full remix on current masters to `audio.target_lufs`; on classic to `CLASSIC_DJ_TARGET_LUFS`; chains to a literal -8.0 on both engines; previews are not mastered. The verdict lands in `quality_passed` and `quality_notes`.
 
 Audio on this machine (local only, never in CI):
-- `library/` holds 588 entries (as of 72e2368, `ls library | wc -l`).
-- 5 of them keep a `full.wav` (as of 72e2368, `ls library/*/full.wav 2>/dev/null | wc -l`) and 5 a `full_enhanced.wav` (as of 72e2368, `ls library/*/full_enhanced.wav 2>/dev/null | wc -l`).
-- 588 vocals stem files (as of 72e2368, `ls library/*/vocals.* 2>/dev/null | wc -l`) and 583 `analysis.json` files (as of 72e2368, `ls library/*/analysis.json 2>/dev/null | wc -l`).
+- Most songs in `library/` keep stems and no `full.wav` (as of 72e2368).
 - `catalog/` holds 3 song dirs (as of 72e2368, `ls catalog | wc -l`); each holds four stem WAVs, `analysis.json`, `meta.json` and `license.json`, no `full.wav` (as of 72e2368, `ls catalog/*/`).
 
 So nearly every local render loads through the stem sum branch of `load_source_audio`, not an original mix (MX-30). `tests/test_render_e2e.py` builds its own synthetic library and depends on none of this. Never run a destructive route against `library/` to test a gate (OPS-02).

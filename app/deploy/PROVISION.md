@@ -97,7 +97,7 @@ DATABASE_URL=postgresql+psycopg://<user>:<password>@<pooler-host>:<port>/postgre
 
 ## 8. Deploy key and clone
 
-The repo is private. Give the VPS a read only deploy key:
+The repo is public, so an HTTPS clone needs no key. These steps use a read only deploy key:
 
 ```bash
 # as root on the VPS
@@ -110,13 +110,13 @@ off). Then clone to the path every script expects:
 
 ```bash
 GIT_SSH_COMMAND='ssh -i /root/.ssh/remixmate_deploy' \
-  git clone -b hosted-app --single-branch git@github.com:<owner>/<repo>.git /opt/remixmate
+  git clone git@github.com:<owner>/<repo>.git /opt/remixmate
 # keep the deploy key for later pulls
 git -C /opt/remixmate config core.sshCommand 'ssh -i /root/.ssh/remixmate_deploy'
 ```
 
-Clone `hosted-app`, not the default branch: `main` has no `app/deploy/`, so
-section 9 would find no env example, Caddyfile or `bootstrap.sh`.
+Clone `main`. It holds `app/deploy/`, where section 9 finds the env example,
+the Caddyfile and `bootstrap.sh`.
 `bootstrap.sh` refuses to run until `/opt/remixmate/.git` exists.
 
 ## 9. Environment file, Caddyfile, bootstrap, Caddy reload

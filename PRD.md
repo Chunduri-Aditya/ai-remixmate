@@ -1,10 +1,10 @@
 # PRD
 
-_What AI RemixMate is and for whom, on the `hosted-app` branch. Committed. Sources: `README.md`, `SHOWCASE.md`, `app/STATUS.md`, `app/DEPLOYMENT_PLAN.md`, `ai_remixmate_feature_lab/docs/00_product_direction.md`. TBD marks what no source says. Known defects live in `docs/agents/BACKLOG.md`, not here._
+_What AI RemixMate is and for whom, on the `hosted-app` branch. Committed. Sources: `README.md`, `app/STATUS.md`, `app/DEPLOYMENT_PLAN.md`, `ai_remixmate_feature_lab/docs/00_product_direction.md`. TBD marks what no source says. Known defects live in `docs/agents/BACKLOG.md`, not here._
 
 ## Problem
 - Automated DJ transitions that stop at a crossfade sound automated: beats drift apart, two basslines stack into mud, and amplitude complementary fades dip in loudness at the midpoint (`README.md`, "The parts that are actually interesting").
-- A hosted, multi user version needs audio it may store, separate into stems and derive from. The single user app pulled commercial audio through a downloader, which fails that test; the hosted plan cuts the catalog to Creative Commons and public domain audio only (`app/DEPLOYMENT_PLAN.md`, "Context").
+- A hosted, multi user version needs audio it may store, separate into stems and derive from. The single user app had a downloader whose audio fails that test, and it was removed; the hosted plan cuts the catalog to Creative Commons and public domain audio only (`app/DEPLOYMENT_PLAN.md`, "Context").
 - Who has the problem beyond the author's portfolio and the planned beta: TBD.
 
 ## Users
@@ -15,19 +15,19 @@ _What AI RemixMate is and for whom, on the `hosted-app` branch. Committed. Sourc
 - What these users do today instead: TBD.
 
 ## Goals
-- Mixes that do not sound automated: beat grid lock, a stem aware equal power crossfade with a bass swap, masking aware EQ, and mastering to the loudness target `audio.target_lufs` in `config.yaml` (`README.md`). How each step works: `docs/DJ_THEORY.md`, with the drift listed under DOC-02.
-- A multi user hosted product: Creative Commons only catalog, per user tenancy, Supabase auth, Postgres, a small VPS behind Caddy, the UI on Cloudflare Pages, inside the hosting budget in `app/DEPLOYMENT_PLAN.md` "Context" (`SHOWCASE.md`, "Branches").
+- Mixes that do not sound automated: a tempo match, a stem aware equal power crossfade with a bass swap, masking aware EQ, and mastering to the loudness target `audio.target_lufs` in `config.yaml` (`README.md`). How each step works: `docs/DJ_THEORY.md`, with the drift listed under DOC-02.
+- A multi user hosted product: Creative Commons only catalog, per user tenancy, Supabase auth, Postgres, a small VPS behind Caddy, the UI on Cloudflare Pages, inside the hosting budget in `app/DEPLOYMENT_PLAN.md` "Context".
 - A phase counts as done only when its Verify block in `app/DEPLOYMENT_PLAN.md` is ticked against real output; `app/STATUS.md` is the ledger.
 - A measurable listening quality target for renders: TBD.
 
 ## Non goals
 - Generative features in v1: the MusicGen, VampNet and DAC routers stay in the code behind `REMIXMATE_GENERATIVE_ENABLED` (`app/DEPLOYMENT_PLAN.md`, "Cut list").
-- In app track acquisition: no YouTube or SoundCloud downloading and no Spotify OAuth or import; the download path is removed on this branch and `main` still carries it (`SHOWCASE.md`, "Known gaps"). Spotify stays as read only metadata lookups (`README.md`).
+- In app track acquisition: no YouTube or SoundCloud downloading and no Spotify OAuth or import; the download routes are removed and Spotify stays as read only metadata lookups (`CHANGELOG.md`, "Unreleased").
 - Free Music Archive and Musopen ingest: descoped on purpose; v1 fills from ccMixter and the Internet Archive (`app/STATUS.md`, "Honest gaps").
 - Per user libraries and uploads, per user learned weights, collaborative crates, an admin dashboard UI (`app/DEPLOYMENT_PLAN.md`, "Cut list").
 - Runtime GPU, Redis, a multi worker API or horizontal scaling; Demucs runs once per track at operator ingest (`app/DEPLOYMENT_PLAN.md`, "Context" and "Cut list").
 - Deploying the old Python UI under `scripts/ui/` (`app/DEPLOYMENT_PLAN.md`, "Cut list").
-- Copying the surface of existing DJ software (turntable skins, branded layouts, hardware mapped assumptions). This comes from the frozen lab's direction doc; production imports none of the lab and rebuilt only the remix recipe concept in `scripts/core/remix_recipe.py` (`SHOWCASE.md`).
+- Copying the surface of existing DJ software (turntable skins, branded layouts, hardware mapped assumptions). This comes from the frozen lab's direction doc; production imports none of the lab and rebuilt only the remix recipe concept in `scripts/core/remix_recipe.py`.
 
 ## Features
 Each line names the check that proves it today. Where a backlog id sits beside a check, the check is green while the defect stands.

@@ -3205,7 +3205,7 @@ elif page == "🔗 Compatibility":
 
 elif page == "🎛️ DJ Remix":
     st.title("🎛️ DJ Remix Studio")
-    st.markdown("Render a phrase-aligned DJ transition between two library songs.")
+    st.markdown("Render a tempo matched DJ transition between two library songs.")
 
     # Dynamic song list — all songs with wav
     song_names = _fetch_all_song_names(with_wav=True)
@@ -3510,7 +3510,7 @@ elif page == "🎚️ DJ Chain":
     st.title("🎚️ DJ Chain")
     st.markdown(
         "Build a **continuous mix from any number of songs**. "
-        "Each transition is phrase-locked and beat-synced — one seamless set."
+        "Every song is stretched toward the first song's tempo and joined by a transition."
     )
 
     all_songs = _fetch_all_song_names(with_wav=True)
