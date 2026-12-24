@@ -21,7 +21,6 @@ AI RemixMate renders DJ transitions, chains and previews between songs as backgr
 - Current next to the code: `DEVELOPING.md` (workflow, design decisions, gotchas), `SECURITY.md`, `PREREQUISITES.md`, `docs/README.md`, `docs/DJ_THEORY.md` (music theory). The operator scope in `SECURITY.md` is stale (DOC-01).
 - Hosted state: `app/STATUS.md` over `app/DEPLOYMENT_PLAN.md` over `app/README.md`, which is stale (DOC-07).
 - `archive/` is history, never a source of truth, whatever a file there says about itself ("read this first", "single source of truth").
-- `PROJECT_OVERVIEW.md` and `SHOWCASE.md` are portfolio summaries with numbers pinned to named commits (the overview was measured on `main`), not a map of this branch.
 
 ## Local only state
 
