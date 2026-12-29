@@ -8,8 +8,8 @@ Architecture
 - Progress is updated by the task function via update_job().
 - **Job state is persisted** through a SQLAlchemy Core engine (scripts.core.db):
   SQLite at data/jobs.db by default, Postgres when DATABASE_URL is set. It
-  survives process restarts. On startup, any jobs marked RUNNING are rolled
-  back to FAILED since they could not have completed cleanly.
+  survives process restarts. The API's startup rolls jobs still marked RUNNING
+  or PENDING back to FAILED (fail_orphaned_jobs); an import alone changes nothing.
 
 Write strategy: write-through cache.
   - In-memory _jobs dict for O(1) reads inside hot request paths.
@@ -20,8 +20,6 @@ Cancel & retry
 --------------
 - cancel_job(job_id): marks a PENDING or RUNNING job CANCELLED; the worker
   checks this flag at startup and exits cleanly.
-- retry_job(job_id, fn, **kwargs): clones a FAILED or CANCELLED job into a new
-  job record and submits it to the executor.
 
 Public API (same as before — no callers need to change)
 --------------------------------------------------------
@@ -31,7 +29,6 @@ Public API (same as before — no callers need to change)
     update_job(job_id, *, ...)          → None
     submit_job(job_id, fn, **kwargs)    → None
     cancel_job(job_id)                  → bool
-    retry_job(job_id, fn, **kwargs)     → Optional[str]  (new job_id or None)
     job_to_response(job)                → JobResponse
 """
 
@@ -305,8 +302,10 @@ def _job_to_response_dict(job: Dict[str, Any]) -> Dict[str, Any]:
 def _load_from_db() -> None:
     """
     Called once at module import. Restores job history from SQLite.
-    Any job recorded as RUNNING is marked FAILED — it could not have completed
-    cleanly if the process restarted.
+
+    Read only on purpose: a CLI or a probe that imports this module while the
+    API runs must not touch the API's live rows. The server itself rolls back
+    orphaned jobs at startup, see fail_orphaned_jobs().
     """
     try:
         _init_db()
@@ -321,16 +320,6 @@ def _load_from_db() -> None:
             # Normalize legacy rows that stored 'JobStatus.X' / 'JobType.X' strings
             job["status"]   = _status_value(job["status"])
             job["job_type"] = _type_value(job["job_type"])
-
-            # Roll back orphaned RUNNING/PENDING jobs — the executor queue
-            # died with the previous process, so they can never complete.
-            if job["status"] in (JobStatus.RUNNING.value, JobStatus.PENDING.value):
-                job["status"]  = JobStatus.FAILED.value
-                job["error"]   = "Process restarted before job could finish"
-                job["message"] = "Failed: process restarted"
-                with closing(_get_conn()) as conn:
-                    _upsert_row(conn, job)
-
             _jobs[job["job_id"]] = job
 
         logger.info("Job store loaded from SQLite", extra={"count": len(_jobs)})
@@ -340,6 +329,37 @@ def _load_from_db() -> None:
 
 
 _load_from_db()
+
+
+def fail_orphaned_jobs() -> int:
+    """Mark every RUNNING or PENDING row left by a previous server FAILED.
+
+    Called once by the API's lifespan startup, before any job is submitted: the
+    executor queue died with the previous process, so those jobs can never
+    complete. Reads the database, not memory, so rows beyond the newest 500 are
+    covered too. Returns the number of rows changed.
+    """
+    try:
+        with _lock, closing(_get_conn()) as conn:
+            rows = conn.execute(text("SELECT * FROM jobs")).fetchall()
+            orphans = []
+            for row in rows:
+                job = _row_to_dict(row)
+                job["status"] = _status_value(job["status"])
+                job["job_type"] = _type_value(job["job_type"])
+                if job["status"] in (JobStatus.RUNNING.value, JobStatus.PENDING.value):
+                    orphans.append(job)
+            for job in orphans:
+                job["status"]  = JobStatus.FAILED.value
+                job["error"]   = "Process restarted before job could finish"
+                job["message"] = "Failed: process restarted"
+                _upsert_row(conn, job)
+                if job["job_id"] in _jobs:
+                    _jobs[job["job_id"]] = job
+        return len(orphans)
+    except Exception as exc:  # noqa: BLE001 - an unreadable store must not stop the API
+        logger.warning(f"Could not roll back orphaned jobs: {exc}")
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -462,29 +482,37 @@ def delete_job(job_id: str) -> bool:
         return job is not None
 
 
+def _user_job_ids(conn: Connection, user_id: str) -> list[str]:
+    """Ids of every stored job row owned by ``user_id``."""
+    rows = conn.execute(text("SELECT job_id, meta_json FROM jobs")).fetchall()
+    return [
+        row.job_id for row in rows
+        if (json.loads(row.meta_json or "{}").get("user_id") or DEFAULT_USER) == user_id
+    ]
+
+
+def count_stored_user_jobs(user_id: str) -> int:
+    """Job rows of ``user_id`` left in the database, whatever memory holds."""
+    with closing(_get_conn()) as conn:
+        return len(_user_job_ids(conn, user_id))
+
+
 def purge_user_jobs(user_id: str) -> int:
-    """Delete every job owned by ``user_id``. Returns the number removed."""
+    """Delete every job owned by ``user_id``. Returns the number removed.
+
+    A database failure is raised, and the in memory copies stay: the caller is
+    an account deletion, which must not report a purge that did not happen.
+    """
     with _lock:
-        ids = [jid for jid, j in _jobs.items() if _job_user(j) == user_id]
-        for jid in ids:
+        with closing(_get_conn()) as conn:
+            stored = _user_job_ids(conn, user_id)
+            for job_id in stored:
+                conn.execute(text("DELETE FROM jobs WHERE job_id = :id"), {"id": job_id})
+            conn.commit()
+        held = [jid for jid, j in _jobs.items() if _job_user(j) == user_id]
+        for jid in held:
             _jobs.pop(jid, None)
-        deleted = 0
-        try:
-            with closing(_get_conn()) as conn:
-                rows = conn.execute(text("SELECT job_id, meta_json FROM jobs")).fetchall()
-                for row in rows:
-                    meta = json.loads(row.meta_json or "{}")
-                    if (meta.get("user_id") or DEFAULT_USER) == user_id:
-                        conn.execute(
-                            text("DELETE FROM jobs WHERE job_id = :id"),
-                            {"id": row.job_id},
-                        )
-                        deleted += 1
-                conn.commit()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"Could not purge user jobs from SQLite: {exc}")
-            deleted = max(deleted, len(ids))
-        return deleted if deleted else len(ids)
+        return len(set(stored) | set(held))
 
 
 def mark_job_takedown(job_id: str) -> Optional[Dict]:
@@ -636,6 +664,10 @@ def update_job(
         job = _jobs.get(job_id)
         if job is None:
             return
+        # A cancelled task keeps running until its next check: its progress
+        # calls must not overwrite the message or announce the cancel again
+        if status is None and _status_value(job.get("status")) == "cancelled":
+            return
 
         if status is not None:
             job["status"] = status
@@ -781,27 +813,6 @@ def _discard_purged_output(user_id: str) -> None:
         shutil.rmtree(user_out)
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"Could not remove purged user output: {exc}")
-
-
-def retry_job(job_id: str, fn: Callable, **kwargs) -> Optional[str]:
-    """
-    Clone a FAILED or CANCELLED job into a new job and submit it.
-
-    Copies the job_type and meta from the original job, creates a fresh
-    job record, submits it to the executor, and returns the new job_id.
-
-    Returns None if the original job is not in a retryable state.
-    """
-    original = _jobs.get(job_id)
-    if original is None:
-        return None
-    if _status_value(original["status"]) not in ("failed", "cancelled"):
-        return None
-
-    new_id = create_job(original["job_type"], {**original.get("meta", {}), "retried_from": job_id})
-    submit_job(new_id, fn, **kwargs)
-    logger.info("Job retried", extra={"original_job_id": job_id, "new_job_id": new_id})
-    return new_id
 
 
 def submit_job(job_id: str, fn: Callable, **kwargs) -> None:
@@ -984,4 +995,5 @@ def job_to_response(job: Dict) -> JobResponse:
         result      = job.get("result"),
         error       = job.get("error"),
         eta_sec     = job.get("eta_sec"),
+        meta        = {k: v for k, v in (job.get("meta") or {}).items() if k != "user_id"},
     )

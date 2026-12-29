@@ -302,9 +302,14 @@ class CrateDigger:
                     meta_entry["bpm"]     = float(d.get("bpm", 0.0))
                     meta_entry["key"]     = str(d.get("key", ""))
                     meta_entry["camelot"] = str(d.get("camelot", ""))
-                    meta_entry["energy"]  = float(d.get("energy", 0.5))
                 except Exception:
                     pass
+            try:
+                energy = json.loads((song_dir / "meta.json").read_text()).get("energy_mean")
+                if energy is not None:
+                    meta_entry["energy"] = float(energy)
+            except (OSError, ValueError):
+                pass   # not analysed: the neutral 0.5 stays
 
             new_embeddings.append(emb)
             new_meta.append(meta_entry)
@@ -357,9 +362,10 @@ class CrateDigger:
         from scripts.core.music_index import get_index
         idx = get_index()
         idx.upsert_song(name)
-        vec35 = idx._embeddings.get(name)
-        if vec35 is None:
+        rec = idx._songs.get(name)
+        if rec is None:
             return np.zeros(CLAP_DIM, dtype=np.float32)
+        vec35 = rec.vector
         # Pad to CLAP_DIM
         padded = np.zeros(CLAP_DIM, dtype=np.float32)
         padded[: len(vec35)] = vec35

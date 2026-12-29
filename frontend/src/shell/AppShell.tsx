@@ -11,11 +11,11 @@ import { RightInspector } from './RightInspector'
 import { useAppStore } from '@/stores/appStore'
 import { useSSE } from '@/hooks/useSSE'
 import { useJobPoller } from '@/hooks/useJobPoller'
-import { ToastProvider } from '@/components/Toast'
 import { useJobToasts } from '@/hooks/useJobToasts'
 import { ShortcutsModal } from '@/components/ShortcutsModal'
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 import { useFeatures } from '@/hooks/useFeatures'
+import { authConfigured } from '@/lib/supabase'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import { PlayerBar } from '@/components/PlayerBar'
 import './AppShell.css'
@@ -63,18 +63,28 @@ export function AppShell() {
 
   const inspectorOpen = useAppStore((s) => s.inspectorOpen)
   const [showShortcuts, setShowShortcuts] = useState(false)
-  useKeyboardShortcuts(
-    () => setShowShortcuts(true),
-    () => setShowShortcuts(false),
-  )
+  useKeyboardShortcuts(showShortcuts, setShowShortcuts)
+
+  // Sign in is a build time setting here and an environment setting on the
+  // server. When they differ, every request fails (or every visitor is the same
+  // user), so say that instead of showing empty pages.
+  const { data: features } = useFeatures()
+  const authMismatch = features !== undefined && features.auth !== authConfigured
 
   return (
-    <ToastProvider>
+    <>
       <JobToastWatcher />
       <div className={`app-shell ${inspectorOpen ? 'app-shell--inspector-open' : ''}`}>
         <LeftRail />
 
         <main className="app-shell__canvas">
+          {authMismatch && (
+            <div className="app-shell__config-error" role="alert">
+              {features.auth
+                ? 'The server asks for a sign in, but this page was built without one. Build it with VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, or unset REMIXMATE_AUTH_ENABLED on the server.'
+                : 'This page has a sign in, but the server does not check it: everyone shares one library. Set REMIXMATE_AUTH_ENABLED=1 on the server.'}
+            </div>
+          )}
           <Routes>
             <Route index element={<Navigate to="/mission-control" replace />} />
               <Route path="mission-control" element={
@@ -132,6 +142,6 @@ export function AppShell() {
       </div>
       <PlayerBar />
       {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
-    </ToastProvider>
+    </>
   )
 }

@@ -314,14 +314,20 @@ def ingest_track(
 
     # the name must resolve to a direct child of LIBRARY_DIR: an empty name
     # would make song_dir() the library root, which the rmtree below would delete
-    if not sanitize_song_name(name):
+    safe_name = sanitize_song_name(name)
+    if not safe_name:
         return IngestResult(name=name, success=False, error=f"empty library name {name!r}")
-    dest_dir = song_dir(name)
-    if dest_dir.resolve().parent != LIBRARY_DIR.resolve():
+    if song_dir(name).resolve().parent != LIBRARY_DIR.resolve():
         return IngestResult(
             name=name, success=False,
             error=f"library name {name!r} is not a direct child of the library",
         )
+    if safe_name != name:
+        # the API refuses names outside this alphabet, so a raw one on disk
+        # could never be played, analysed or deleted through it
+        log.info("Library name %r becomes %r", name, safe_name)
+        name = safe_name
+    dest_dir = song_dir(name)
 
     def _emit(frac: float, msg: str) -> None:
         if progress_cb:
@@ -389,8 +395,7 @@ def ingest_track(
         _emit(0.88, "Analysing…")
         try:
             from scripts.core.analysis_pipeline import run_song_analysis
-            run_song_analysis(name)
-            analyzed = True
+            analyzed = not run_song_analysis(name).get("save_error")
         except Exception as exc:
             log.warning("Analysis failed for %r (non-fatal): %s", name, exc)
 

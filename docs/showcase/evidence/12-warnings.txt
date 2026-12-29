@@ -1,0 +1,26 @@
+What the demo says about two songs that do not go together. 2026-12-27, at commit b45a82f. Exit code 0.
+
+Both files are computed, not recordings. steady.wav is the demo's Sample A: 120 beats per minute, A minor.
+speeds-up.wav is a drum click over one D sharp minor chord whose tempo climbs in a straight line from 130 to
+144 beats per minute. The OMP line is a warning from the locked down shell it ran in.
+
+$ ./scripts/demo.sh --out <a new temp folder> steady.wav speeds-up.wav
+
+OMP: Warning #179: Function Can't set size of /tmp file failed:
+
+What the engine heard
+  steady.wav                    120.0 beats per minute, A minor (8A on the DJ key wheel)
+  speeds-up.wav                 136.9 beats per minute, D# minor (2A on the DJ key wheel)
+
+The plan it made
+  Overlap      1:20 to 1:36 (8 bars, 16 s)
+  Whole songs are blended: there are no separate instrument tracks for them
+  Tempo        song B plays at 87.7 percent of its speed
+  Key          left as it is
+
+Worth knowing
+  The keys of the two songs clash, so they can sound out of tune while both play.
+  The speeds are far apart: speeds-up.wav plays at 88 percent of its own speed, which can sound unnatural.
+  The tempo of speeds-up.wav is not steady, so its beat can drift away from the other song's.
+
+Mix: <the temp folder>/mix.wav (2:44, made in 49 s)

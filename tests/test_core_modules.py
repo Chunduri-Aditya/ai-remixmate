@@ -216,9 +216,10 @@ class TestTrackMetadata:
 
     def test_camelot_distance_different_mode(self):
         from scripts.core.track_metadata import camelot_distance
-        # Major vs minor of very different keys = 999 (different modes)
-        dist = camelot_distance("8B", "3A")
-        assert dist == 999
+        # A ring change costs one step on top of the wheel distance: 5 + 1 here,
+        # and 1 for the relative pair (C major and A minor share every note)
+        assert camelot_distance("8B", "3A") == 6
+        assert camelot_distance("8B", "8A") == 1
 
     def test_compatibility_perfect_match(self):
         from scripts.core.track_metadata import MetadataClient, TrackMetadata
@@ -480,8 +481,8 @@ class TestLibraryManager:
         evict_lru()'s Pass 1 used to call prune_raw(force=True), bypassing
         the all-4-stems check entirely. For a song with full.wav but zero
         stems, that deletes its only audio outright — and unlike the manual
-        /library/storage/prune endpoint, evict_lru() can fire automatically
-        via auto_evict_on_download with no user action at all. This test
+        /library/storage/prune endpoint, evict_lru() goes on to whole song
+        directories. This test
         pins an older, fully-stemmed song alongside the zero-stem one so
         pruning the older song's full.wav alone satisfies the target —
         isolating whether Pass 1 ever touches the zero-stem song's full.wav."""
@@ -1567,20 +1568,20 @@ class TestKeyDetectionProfiles:
 
 
 # ---------------------------------------------------------------------------
-# Gap 2D — psychoacoustic consonance score
+# Gap 2D — key consonance score
 # ---------------------------------------------------------------------------
 
-class TestPsychoacousticConsonance:
+class TestKeyConsonance:
     """
-    Tests for Gap 2D: psychoacoustic_consonance() uses Sethares roughness to
+    Tests for Gap 2D: key_consonance() counts shared scale notes to
     score harmonic compatibility between two keys. No librosa needed — pure math.
     """
 
     def test_same_key_is_maximally_consonant(self):
         """Unison (same key) should produce consonance > 0.95."""
-        from scripts.core.key_detection import psychoacoustic_consonance
+        from scripts.core.key_detection import key_consonance
 
-        score = psychoacoustic_consonance('A', 'major', 'A', 'major')
+        score = key_consonance('A', 'major', 'A', 'major')
 
         assert score > 0.95, (
             f"Unison should be near-maximally consonant, got {score:.4f}"
@@ -1588,10 +1589,10 @@ class TestPsychoacousticConsonance:
 
     def test_tritone_lower_than_fifth(self):
         """C→F# (tritone) must be less consonant than C→G (perfect fifth)."""
-        from scripts.core.key_detection import psychoacoustic_consonance
+        from scripts.core.key_detection import key_consonance
 
-        tritone = psychoacoustic_consonance('C', 'major', 'F#', 'major')
-        fifth   = psychoacoustic_consonance('C', 'major', 'G',  'major')
+        tritone = key_consonance('C', 'major', 'F#', 'major')
+        fifth   = key_consonance('C', 'major', 'G',  'major')
 
         assert tritone < fifth, (
             f"Tritone consonance ({tritone:.4f}) should be < "
@@ -1600,9 +1601,9 @@ class TestPsychoacousticConsonance:
 
     def test_fifth_above_threshold(self):
         """C→G (perfect fifth) should produce consonance > 0.5."""
-        from scripts.core.key_detection import psychoacoustic_consonance
+        from scripts.core.key_detection import key_consonance
 
-        score = psychoacoustic_consonance('C', 'major', 'G', 'major')
+        score = key_consonance('C', 'major', 'G', 'major')
 
         assert score > 0.5, (
             f"Perfect fifth should be above midpoint, got {score:.4f}"
@@ -1610,7 +1611,7 @@ class TestPsychoacousticConsonance:
 
     def test_score_in_unit_interval(self):
         """All key pairs must produce consonance in [0.0, 1.0]."""
-        from scripts.core.key_detection import psychoacoustic_consonance
+        from scripts.core.key_detection import key_consonance
 
         pairs = [
             ('C', 'major', 'F#', 'major'),
@@ -1618,7 +1619,7 @@ class TestPsychoacousticConsonance:
             ('D', 'major', 'D',  'minor'),
         ]
         for ka, ma, kb, mb in pairs:
-            score = psychoacoustic_consonance(ka, ma, kb, mb)
+            score = key_consonance(ka, ma, kb, mb)
             assert 0.0 <= score <= 1.0, (
                 f"{ka} {ma} → {kb} {mb}: score {score:.4f} outside [0, 1]"
             )

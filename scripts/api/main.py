@@ -76,12 +76,17 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     # Wire SSE broadcaster into job store + start heartbeat background task
     import asyncio as _asyncio  # noqa: PLC0415
 
-    from scripts.api.jobs import register_sse_hook  # noqa: PLC0415
+    from scripts.api.jobs import fail_orphaned_jobs, register_sse_hook  # noqa: PLC0415
     from scripts.api.routers.events import (  # noqa: PLC0415
-        broadcaster,
         closing,
+        emit_job_event,
         start_heartbeat,
     )
+
+    # Once per server, never at import: see scripts/api/jobs.py::fail_orphaned_jobs.
+    orphaned = fail_orphaned_jobs()
+    if orphaned:
+        logger.info(f"Marked {orphaned} job(s) of the previous run as failed")
 
     # Capture the running event loop here (async context) so worker threads
     # can schedule coroutines safely via call_soon_threadsafe.
@@ -94,7 +99,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         try:
             _event_loop.call_soon_threadsafe(
                 _event_loop.create_task,
-                broadcaster.broadcast(event_type, job_dict),
+                emit_job_event(event_type, job_dict),
             )
         except Exception:  # noqa: BLE001
             pass
@@ -249,7 +254,8 @@ async def app_root():
 if __name__ == "__main__":
     import uvicorn
 
-    host = getattr(getattr(cfg, "api", None), "host", "0.0.0.0")
+    # config.yaml binds loopback; the container image sets REMIXMATE_API_HOST.
+    host = getattr(getattr(cfg, "api", None), "host", "127.0.0.1")
     port = getattr(getattr(cfg, "api", None), "port", 8000)
     reload = getattr(getattr(cfg, "api", None), "reload", True)
 
@@ -259,6 +265,7 @@ if __name__ == "__main__":
         port=port,
         reload=reload,
         log_level="info",
+        proxy_headers=False,  # same as start.sh and the systemd unit
         # uvicorn waits for open connections before lifespan shutdown, and an
         # SSE stream never closes on its own; this bounds that wait so
         # closing.set() and the executor drain actually run.

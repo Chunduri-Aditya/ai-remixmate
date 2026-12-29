@@ -25,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
@@ -78,58 +77,23 @@ def _note_to_hz(note: str, octave: int = 4) -> float:
     return 440.0 * (2 ** (semitones_from_a4 / 12.0))
 
 
-def _sethares_roughness(f1: float, f2: float) -> float:
-    """Sethares 1993 roughness model — peaks at Δf ≈ 25 Hz."""
-    delta = abs(f1 - f2)
-    if delta < 1e-6:
-        return 0.0
-    return (delta / 25.0) * math.exp(1.0 - delta / 25.0)
-
-
-def psychoacoustic_consonance(
-    key_a: str,
-    mode_a: str,
-    key_b: str,
-    mode_b: str,
-    n_partials: int = 6,
-) -> float:
+def key_consonance(key_a: str, mode_a: str, key_b: str, mode_b: str) -> float:
     """
-    Compute psychoacoustic consonance between two keys using Sethares roughness.
+    How well two keys sit together, 0 (clash) to 1 (the same notes).
 
-    Computes pairwise roughness between the first n_partials of each tonic
-    frequency, then maps to a consonance score in [0, 1] (1 = maximally
-    consonant, 0 = maximally rough).
+    Counts the scale notes the keys share. One step on the Camelot wheel changes
+    one of the seven notes, and keys five or six steps apart share only two, so
+    the score is ``1 - steps / 5`` with a floor of 0. Relative major and minor
+    (A minor, C major) share all seven and score 1.
 
-    Parameters
-    ----------
-    key_a, key_b : str
-        Root note names, e.g. 'C', 'F#'. Slash notation ('C/E') uses only
-        the first element.
-    mode_a, mode_b : str
-        Unused in the frequency model but accepted for API consistency.
-    n_partials : int
-        Number of harmonic partials to include per tonic (default 6).
-
-    Returns
-    -------
-    float in [0.0, 1.0]; returns 0.5 on any exception.
+    An unknown key or mode scores a neutral 0.5.
     """
-    try:
-        hz_a = _note_to_hz(key_a.split('/')[0].strip())
-        hz_b = _note_to_hz(key_b.split('/')[0].strip())
-        partials_a = [hz_a * (i + 1) for i in range(n_partials)]
-        partials_b = [hz_b * (i + 1) for i in range(n_partials)]
-        total_roughness = sum(
-            _sethares_roughness(fa, fb)
-            for fa in partials_a
-            for fb in partials_b
-            if fa != fb
-        )
-        max_roughness = n_partials * n_partials  # conservative upper bound
-        consonance = 1.0 - min(total_roughness / max(max_roughness, 1.0), 1.0)
-        return float(max(0.0, min(1.0, consonance)))
-    except Exception:
-        return 0.5  # neutral fallback
+    code_a = CAMELOT.get(f"{key_a} {mode_a}")
+    code_b = CAMELOT.get(f"{key_b} {mode_b}")
+    if code_a is None or code_b is None:
+        return 0.5
+    steps = abs(int(code_a[:-1]) - int(code_b[:-1]))
+    return max(0.0, 1.0 - min(steps, 12 - steps) / 5.0)
 
 
 # ── Data structures ───────────────────────────────────────────────────────────
@@ -347,8 +311,11 @@ def detect_key(audio: np.ndarray, sr: int,
             if min_corr > best_val:
                 best_val, best_key, best_mode = min_corr, k, 'minor'
 
+        if best_val <= 0.0:   # silence or noise with no tonal centre
+            return _unknown_key()
+
         key_name = NOTE_NAMES[best_key]
-        camelot = CAMELOT.get(f'{key_name} {best_mode}', '8B')
+        camelot = CAMELOT[f'{key_name} {best_mode}']
         confidence = float(np.clip((best_val + 1) / 2, 0.0, 1.0))
 
         return KeyResult(
@@ -362,14 +329,13 @@ def detect_key(audio: np.ndarray, sr: int,
 
     except Exception as exc:
         log.error('Key detection failed: %s', exc)
-        return KeyResult(
-            key_name='C',
-            mode='major',
-            camelot='8B',
-            confidence=0.0,
-            correlation_scores={},
-            chroma_vector=[1/12] * 12,
-        )
+        return _unknown_key()
+
+
+def _unknown_key() -> KeyResult:
+    """No key found: empty names, so nothing downstream mixes on a made up key."""
+    return KeyResult(key_name='', mode='', camelot='', confidence=0.0,
+                     chroma_vector=[1/12] * 12)
 
 
 def detect_key_segments(audio: np.ndarray, sr: int,
@@ -618,7 +584,7 @@ def camelot_modulation(a: str, b: str) -> dict:
             "safe_to_blend": False,
         }
 
-    if min_delta == 7:
+    if same_ring and delta == 7:   # seven fifths clockwise = one semitone up
         return {
             "type": "modulated_boost",
             "semitone_shift": semitone_shift,
@@ -645,23 +611,24 @@ def camelot_modulation(a: str, b: str) -> dict:
     }
 
 
-def pitch_shift_for_camelot(source: str, target: str) -> int:
+def pitch_shift_for_camelot(source: str, target: str, max_semitones: int = 3) -> int:
     """
     Calculate the semitone shift that makes the source sit harmonically with the target.
 
     No shift when the pair is already compatible (same code, adjacent number
     with the same letter, or the relative A/B pair).  Otherwise the smallest
-    shift of at most 3 semitones that lands the source on a code compatible
+    shift of at most max_semitones that lands the source on a code compatible
     with the target, preferring 0.  A pitch shift keeps the mode, so the
     landing code keeps the source letter.
 
     Args:
         source: Source Camelot code (e.g., '8A')
         target: Target Camelot code (e.g., '11B')
+        max_semitones: Largest shift to consider (config `remix.max_pitch_shift_semitones`)
 
     Returns:
         Number of semitones to shift (positive = up, negative = down, 0 = no shift
-        or nothing compatible within 3 semitones)
+        or nothing compatible within max_semitones)
     """
     try:
         # Parse Camelot codes (int() raises ValueError on a malformed code)
@@ -684,7 +651,7 @@ def pitch_shift_for_camelot(source: str, target: str) -> int:
             return 0
 
         mode = "minor" if source.endswith("A") else "major"
-        for step in (1, 2, 3):
+        for step in range(1, int(max_semitones) + 1):
             for shift in (-step, step):
                 root = NOTE_NAMES[(semitone_s + shift) % 12]
                 if camelot_compatible(CAMELOT[f"{root} {mode}"], target):

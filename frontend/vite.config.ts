@@ -25,21 +25,14 @@ export default defineConfig({
     host: true,          // bind to 0.0.0.0 for LAN access
     port: uiPort,
     proxy: {
-      // All /api/* requests forwarded to FastAPI
+      // Every request goes to /api/*: REST, the event stream and audio files
       '/api': {
         target: `http://localhost:${apiPort}`,
         changeOrigin: true,
+        // Sends X-Forwarded-Host, so the API can tell this page's own requests
+        // from another site's when it is opened from a second device.
+        xfwd: true,
         rewrite: (p) => p.replace(/^\/api/, ''),
-      },
-      // SSE stream
-      '/events': {
-        target: `http://localhost:${apiPort}`,
-        changeOrigin: true,
-      },
-      // Static output files (audio, mixes)
-      '/outputs': {
-        target: `http://localhost:${apiPort}`,
-        changeOrigin: true,
       },
     },
   },

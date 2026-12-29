@@ -52,8 +52,8 @@ def _venv_python() -> str:
     Return the path to the virtual-environment Python that has Demucs installed.
 
     Search order:
-      1. remix-env/bin/python3   relative to the project root (most reliable)
-      2. The python3 sibling of the demucs script on PATH
+      1. The interpreter named in the first line of the demucs script on PATH
+      2. remix-env/bin/python3   relative to the project root
       3. sys.executable  (works when the venv is activated in the calling shell)
     """
     # Project root = two levels up from this file (scripts/core/stems.py)
@@ -127,8 +127,8 @@ def _detect_device() -> str:
 def separate_song_stems(
     song_name: str,
     enhance: bool      = True,
-    model: str         = "htdemucs",
-    device: str        = "auto",
+    model: Optional[str]  = None,
+    device: Optional[str] = None,
     progress_cb=None,                # optional callable(float, str) for progress updates
     preview_seconds: Optional[float] = None,
     output_dir: Optional[Path]       = None,
@@ -140,8 +140,10 @@ def separate_song_stems(
     ----------
     song_name       : exact folder name inside library/
     enhance         : run audio-enhancement chain before Demucs (recommended)
-    model           : Demucs model name  (htdemucs | htdemucs_ft | mdx_extra)
-    device          : 'auto' (detect GPU), 'mps', 'cuda', or 'cpu'
+    model           : Demucs model name  (htdemucs | htdemucs_ft | mdx_extra);
+        None means `separation.model` from the config
+    device          : 'auto' (detect GPU), 'mps', 'cuda', or 'cpu'; None means
+        `separation.device` from the config
     progress_cb     : optional callable(progress: float, message: str)
     preview_seconds : DJ_ENGINE_IMPROVEMENT_PLAN.md §2.2 — when set, only the
         first `preview_seconds` of audio are separated, cutting Demucs
@@ -174,7 +176,11 @@ def separate_song_stems(
         return StemResult(song=song_name, success=False,
                           error=f"librosa not available: {exc}")
 
+    from scripts.core.config import cfg
     from scripts.core.paths import song_dir as _song_dir
+
+    model = model or cfg.separation.model
+    device = device or cfg.separation.device
 
     if preview_seconds is not None and output_dir is None:
         raise ValueError(
@@ -350,13 +356,18 @@ def separate_song_stems(
             # ── Move stems into write_dir (library/<song>/, unless this is a
             #    preview separation — see output_dir above) ────────────────
             _prog(0.80, "Moving stems…" if write_dir != dest_dir else "Moving stems into library…")
-            for stem_name in ("vocals", "drums", "bass", "other"):
-                src = stem_src_dir / f"{stem_name}.wav"
-                if src.exists():
-                    dst = write_dir / f"{stem_name}.wav"
-                    shutil.move(str(src), str(dst))
-                    produced[stem_name] = dst
-                    log.info("[stems] ✓ %s.wav", stem_name)
+            stem_names = ("vocals", "drums", "bass", "other")
+            missing = [s for s in stem_names if not (stem_src_dir / f"{s}.wav").exists()]
+            if missing:   # checked before the first move: a set that is there stays whole
+                raise FileNotFoundError(f"Demucs produced no {', '.join(missing)} stem")
+            for stem_name in stem_names:
+                dst = write_dir / f"{stem_name}.wav"
+                shutil.move(str(stem_src_dir / f"{stem_name}.wav"), str(dst))
+                # Readers prefer .flac, so one left from an earlier split would
+                # keep playing the old stem.
+                (write_dir / f"{stem_name}.flac").unlink(missing_ok=True)
+                produced[stem_name] = dst
+                log.info("[stems] ✓ %s.wav", stem_name)
 
     except Exception as exc:
         return StemResult(song=song_name, success=False,
@@ -364,40 +375,21 @@ def separate_song_stems(
                           enhance_info=enhance_info,
                           error=str(exc))
 
-    if not produced:
-        return StemResult(song=song_name, success=False,
-                          model=model,
-                          enhance_info=enhance_info,
-                          error="Demucs ran but produced no stem files.")
-
-    # ── 4. Per-stem LUFS normalisation ───────────────────────────────────
-    _prog(0.86, "Normalising stem levels…")
+    # ── 4. Store mono, at the level Demucs gave them ─────────────────────
+    # The four add back up to the song: once full.wav is pruned, their sum is
+    # its only source (audio_source.load_source_audio). The renderer evens out
+    # stem loudness itself, per transition.
+    _prog(0.86, "Saving stems…")
     stem_info: Dict[str, dict] = {}
-
-    try:
-        from scripts.core.audio_enhance import enhance_stems as _enhance_stems
-
-        stem_arrays: Dict[str, np.ndarray] = {}
-        for sname, spath in produced.items():
+    for sname, spath in produced.items():
+        stem_info[sname] = {"path": str(spath)}
+        try:
             arr, _ = librosa.load(str(spath), sr=sr, mono=True)
-            stem_arrays[sname] = arr
-
-        normalised = _enhance_stems(stem_arrays, sr)
-
-        for sname, arr in normalised.items():
-            out_path = produced[sname]
-            sf.write(str(out_path), arr, sr, subtype="PCM_24")
-            rms_db = float(20 * np.log10(max(float(np.sqrt(np.mean(arr ** 2))), 1e-9)))
-            stem_info[sname] = {
-                "path":   str(out_path),
-                "rms_db": round(rms_db, 1),
-            }
-            log.info("[stems] ✓ normalised %s  rms=%.1f dB", sname, rms_db)
-
-    except Exception as exc:
-        log.warning("[stems] Stem normalisation failed: %s", exc)
-        for sname, spath in produced.items():
-            stem_info[sname] = {"path": str(spath)}
+            sf.write(str(spath), arr, sr, subtype="PCM_24")
+            stem_info[sname]["rms_db"] = round(
+                float(20 * np.log10(max(float(np.sqrt(np.mean(arr ** 2))), 1e-9))), 1)
+        except Exception as exc:
+            log.warning("[stems] Could not rewrite %s as mono: %s", sname, exc)
 
     _prog(0.99, f"Done — {len(produced)} stems ready ✓")
 
@@ -409,63 +401,6 @@ def separate_song_stems(
         enhance_info = enhance_info,
         model        = model,
     )
-
-
-# ---------------------------------------------------------------------------
-# Batch helper — NOT used by task_batch_stem_split (that function has its
-# own independent loop in scripts/api/task_modules/stems.py, with its own
-# skip_existing/all-4-stems check and its own _prune_after_split() call).
-# Nothing in this codebase currently calls separate_batch(); kept as a
-# library-level convenience for scripting, but its skip_existing check below
-# only looks at vocals.wav — the same "1/4 stems counts as done" bug fixed
-# in task_batch_stem_split's own loop — if this ever gets wired up for real,
-# fix that first.
-# ---------------------------------------------------------------------------
-
-def separate_batch(
-    songs: List[str],
-    enhance: bool        = True,
-    model: str           = "htdemucs",
-    skip_existing: bool  = True,
-    progress_cb=None,    # callable(song_idx, total, song_name, stem_result)
-) -> Dict[str, StemResult]:
-    """
-    Run separate_song_stems() on a list of songs.
-    Returns dict of {song_name: StemResult}.
-    """
-    from scripts.core.paths import song_dir as _song_dir
-
-    results: Dict[str, StemResult] = {}
-
-    for i, song in enumerate(songs):
-        # Skip songs that already have stems
-        if skip_existing and (_song_dir(song) / "vocals.wav").exists():
-            log.info("[batch] Skipping (stems exist): %s", song)
-            results[song] = StemResult(
-                song=song, success=True,
-                stems={s: _song_dir(song) / f"{s}.wav"
-                       for s in ("vocals", "drums", "bass", "other")
-                       if (_song_dir(song) / f"{s}.wav").exists()},
-                stem_info={}, enhance_info={"skipped": True},
-            )
-            if progress_cb:
-                progress_cb(i, len(songs), song, results[song])
-            continue
-
-        def _cb(prog: float, msg: str, _i=i, _total=len(songs)) -> None:
-            # Scale individual-song progress into the batch slot
-            batch_prog = (_i + prog) / _total
-            if progress_cb:
-                progress_cb(_i, _total, song, None, batch_prog, msg)
-
-        log.info("[batch] [%d/%d] Splitting: %s", i + 1, len(songs), song)
-        result = separate_song_stems(song, enhance=enhance, model=model, progress_cb=_cb)
-        results[song] = result
-
-        if progress_cb:
-            progress_cb(i, len(songs), song, result)
-
-    return results
 
 
 # ---------------------------------------------------------------------------

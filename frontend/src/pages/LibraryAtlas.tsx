@@ -28,7 +28,8 @@ import {
   AlertTriangle,
   Play,
 } from 'lucide-react'
-import { libraryApi, analysisApi, stemsApi, favoritesApi, cratesApi, audioApi } from '@/lib/api'
+import { libraryApi, analysisApi, stemsApi, favoritesApi, cratesApi, audioApi, errorText } from '@/lib/api'
+import { useToast } from '@/components/toastContext'
 import { useAppStore } from '@/stores/appStore'
 import { useFeatures } from '@/hooks/useFeatures'
 import { usePlayerStore } from '@/stores/playerStore'
@@ -89,13 +90,14 @@ interface SongRowProps {
   onPlay: (name: string) => void
   onAnalyze: (name: string) => void
   onStems: (name: string) => void
+  operator: boolean
   onDelete: (name: string) => void
   onSelect: (song: SongInfo) => void
   onExpandStems: (name: string) => void
   onToggleSelect: (name: string) => void
 }
 
-function SongRow({ song, isFav, expandedStems, selected, stemSplit, onFav, onPlay, onAnalyze, onStems, onDelete, onSelect, onExpandStems, onToggleSelect }: SongRowProps) {
+function SongRow({ song, isFav, expandedStems, selected, stemSplit, operator, onFav, onPlay, onAnalyze, onStems, onDelete, onSelect, onExpandStems, onToggleSelect }: SongRowProps) {
   const stemsExpanded = expandedStems === song.name
   return (
     <tr className="la-row la-row--clickable" onClick={() => onSelect(song)}>
@@ -178,13 +180,15 @@ function SongRow({ song, isFav, expandedStems, selected, stemSplit, onFav, onPla
           >
             <FileDown size={12} />
           </a>
-          <button
-            className="la-action-btn la-action-btn--danger"
-            onClick={() => onDelete(song.name)}
-            title="Delete track"
-          >
-            <Trash2 size={12} />
-          </button>
+          {operator && (
+            <button
+              className="la-action-btn la-action-btn--danger"
+              onClick={() => onDelete(song.name)}
+              title="Delete track"
+            >
+              <Trash2 size={12} />
+            </button>
+          )}
         </div>
       </td>
     </tr>
@@ -205,6 +209,7 @@ function StemExpansionRow({ song }: { song: SongInfo }) {
 
 function CratesSection({ song }: { song: SongInfo }) {
   const queryClient = useQueryClient()
+  const { push } = useToast()
 
   const { data: allCrates = [] } = useQuery({
     queryKey: ['crates'],
@@ -229,12 +234,15 @@ function CratesSection({ song }: { song: SongInfo }) {
   const [creating, setCreating] = useState(false)
 
   async function toggleCrate(crateId: string, currently: boolean) {
-    if (currently) {
-      await cratesApi.removeSong(crateId, song.name)
-    } else {
-      await cratesApi.addSong(crateId, song.name)
+    try {
+      if (currently) await cratesApi.removeSong(crateId, song.name)
+      else           await cratesApi.addSong(crateId, song.name)
+    } catch (e) {
+      push({ level: 'error', message: `Crate not changed: ${errorText(e)}` })
     }
+    // After a failure too: the box then shows what the server has.
     queryClient.invalidateQueries({ queryKey: ['crate-songs', song.name] })
+    queryClient.invalidateQueries({ queryKey: ['crates'] })
   }
 
   async function createCrate() {
@@ -244,6 +252,8 @@ function CratesSection({ song }: { song: SongInfo }) {
       await cratesApi.create(newName.trim())
       queryClient.invalidateQueries({ queryKey: ['crates'] })
       setNewName('')
+    } catch (e) {
+      push({ level: 'error', message: `Crate not created: ${errorText(e)}` })
     } finally {
       setCreating(false)
     }
@@ -566,12 +576,18 @@ export default function LibraryAtlas() {
   const scrollRef                         = useRef<HTMLDivElement>(null)
 
   const upsertJob     = useAppStore((s) => s.upsertJob)
-  const setActiveNav  = useAppStore((s) => s.setActiveNav)
   const jobs          = useAppStore((s) => s.jobs)
   const queryClient   = useQueryClient()
   const navigate      = useNavigate()
   const { data: features } = useFeatures()
-  const stemSplit     = features?.stem_split === true
+  // These routes answer 403 to anyone else, so nobody else sees the buttons.
+  const operator      = features?.operator === true
+  const stemSplit     = operator && features?.stem_split === true
+  const { push }      = useToast()
+  const fail = useCallback(
+    (what: string, e: unknown) => push({ level: 'error', message: `${what}: ${errorText(e)}` }),
+    [push],
+  )
 
   // --- Broken-song scan + delete ---
   const [scanningBroken, setScanningBroken] = useState(false)
@@ -643,9 +659,9 @@ export default function LibraryAtlas() {
         if (add) await favoritesApi.add(name)
         else     await favoritesApi.remove(name)
         refetchFavs()
-      } catch { /* silent */ }
+      } catch (e) { fail('Favorite not saved', e) }
     },
-    [refetchFavs],
+    [refetchFavs, fail],
   )
 
   const playQueue = usePlayerStore((s) => s.playQueue)
@@ -672,9 +688,9 @@ export default function LibraryAtlas() {
             created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
           })
         }
-      } catch { /* silent */ }
+      } catch (e) { fail(`Could not analyze ${name}`, e) }
     },
-    [upsertJob],
+    [upsertJob, fail],
   )
 
   const handleStems = useCallback(
@@ -688,9 +704,9 @@ export default function LibraryAtlas() {
             created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
           })
         }
-      } catch { /* silent */ }
+      } catch (e) { fail(`Could not split ${name}`, e) }
     },
-    [upsertJob],
+    [upsertJob, fail],
   )
 
   const handleDelete = useCallback(
@@ -699,10 +715,10 @@ export default function LibraryAtlas() {
       try {
         await libraryApi.delete(name)
         queryClient.invalidateQueries({ queryKey: ['library-atlas'] })
-        queryClient.invalidateQueries({ queryKey: ['library-stats'] })
-      } catch { /* silent */ }
+        queryClient.invalidateQueries({ queryKey: ['library-count'] })
+      } catch (e) { fail(`Could not delete ${name}`, e) }
     },
-    [queryClient],
+    [queryClient, fail],
   )
 
   const handleSelect = useCallback((song: SongInfo) => {
@@ -727,43 +743,50 @@ export default function LibraryAtlas() {
     setSelected(allSelected ? new Set() : new Set(filtered.map((s) => s.name)))
   }, [filtered, selected])
 
+  // Songs whose request was refused stay selected, so a second click retries them
+  // (the API takes four jobs at a time).
+  const reportBulk = useCallback(
+    (verb: string, names: string[], results: PromiseSettledResult<void>[]) => {
+      const refused = results.flatMap((r, i) => (r.status === 'rejected' ? [{ name: names[i], why: r.reason }] : []))
+      setSelected(new Set(refused.map((f) => f.name)))
+      if (refused.length > 0) fail(`Could not ${verb} ${refused.length} of ${names.length} songs`, refused[0].why)
+    },
+    [fail],
+  )
+
   const handleBulkAnalyze = useCallback(async () => {
     const names = Array.from(selected)
-    await Promise.allSettled(
+    const results = await Promise.allSettled(
       names.map(async (name) => {
-        try {
-          const res = await analysisApi.analyze(name)
-          if ('job_id' in res) {
-            upsertJob({
-              job_id: res.job_id, status: 'PENDING', type: 'analyze',
-              progress: 0, message: `Analyzing ${name}`,
-              created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-            })
-          }
-        } catch { /* silent */ }
+        const res = await analysisApi.analyze(name)
+        if ('job_id' in res) {
+          upsertJob({
+            job_id: res.job_id, status: 'PENDING', type: 'analyze',
+            progress: 0, message: `Analyzing ${name}`,
+            created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+          })
+        }
       }),
     )
-    setSelected(new Set())
-  }, [selected, upsertJob])
+    reportBulk('analyze', names, results)
+  }, [selected, upsertJob, reportBulk])
 
   const handleBulkStems = useCallback(async () => {
     const names = Array.from(selected)
-    await Promise.allSettled(
+    const results = await Promise.allSettled(
       names.map(async (name) => {
-        try {
-          const res = await stemsApi.split(name)
-          if (res?.job_id) {
-            upsertJob({
-              job_id: res.job_id, status: 'PENDING', type: 'stems',
-              progress: 0, message: `Splitting ${name}`,
-              created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-            })
-          }
-        } catch { /* silent */ }
+        const res = await stemsApi.split(name)
+        if (res?.job_id) {
+          upsertJob({
+            job_id: res.job_id, status: 'PENDING', type: 'stems',
+            progress: 0, message: `Splitting ${name}`,
+            created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+          })
+        }
       }),
     )
-    setSelected(new Set())
-  }, [selected, upsertJob])
+    reportBulk('split', names, results)
+  }, [selected, upsertJob, reportBulk])
 
   // Songs missing BPM/key/energy — backend's has_analysis() check, mirrored
   // here from has_analysis flag on each row. Drives the "Analyze missing"
@@ -785,10 +808,10 @@ export default function LibraryAtlas() {
           created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
         })
       }
-    } catch { /* surfaced via job store / toast elsewhere */ } finally {
+    } catch (e) { fail('Could not start the analysis', e) } finally {
       setAnalyzingMissing(false)
     }
-  }, [upsertJob, missingCount])
+  }, [upsertJob, missingCount, fail])
 
   const handleScanBroken = useCallback(async () => {
     setScanningBroken(true)
@@ -800,10 +823,11 @@ export default function LibraryAtlas() {
         progress: 0, message: 'Scanning library for broken songs…',
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       })
-    } catch {
+    } catch (e) {
       setScanningBroken(false)
+      fail('Could not start the scan', e)
     }
-  }, [upsertJob])
+  }, [upsertJob, fail])
 
   // Watch the scan job via the shared SSE-fed job store (same mechanism the
   // Inspector's Jobs tab uses) rather than polling — job.result.broken is
@@ -855,19 +879,19 @@ export default function LibraryAtlas() {
       setBrokenResults(remaining)
       setBrokenSelected(new Set())
       queryClient.invalidateQueries({ queryKey: ['library-atlas'] })
-      queryClient.invalidateQueries({ queryKey: ['library-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['library-count'] })
       if (res.failed.length > 0) {
         alert(
           `${res.deleted.length} deleted. ${res.failed.length} failed:\n` +
           res.failed.map((f) => `${f.name}: ${f.error}`).join('\n'),
         )
       }
-    } catch {
-      alert('Bulk delete failed — check the Inspector activity log for details.')
+    } catch (e) {
+      fail('Bulk delete failed', e)
     } finally {
       setDeletingBroken(false)
     }
-  }, [brokenSelected, brokenResults, queryClient])
+  }, [brokenSelected, brokenResults, queryClient, fail])
 
   // Sync header checkbox indeterminate state
   useEffect(() => {
@@ -880,10 +904,9 @@ export default function LibraryAtlas() {
   const handleLoadDeck = useCallback(
     (name: string, deck: 'a' | 'b') => {
       setSelectedSong(null)
-      setActiveNav('mix-deck')
       navigate(`/mix-deck?song_${deck}=${encodeURIComponent(name)}`)
     },
-    [navigate, setActiveNav],
+    [navigate],
   )
 
   function SortIcon({ col }: { col: SortKey }) {
@@ -978,7 +1001,7 @@ export default function LibraryAtlas() {
           )}
         </div>
 
-        {missingCount > 0 && (
+        {operator && missingCount > 0 && (
           <button
             className="la-filter-chip la-filter-chip--missing"
             onClick={handleAnalyzeMissing}
@@ -992,7 +1015,7 @@ export default function LibraryAtlas() {
           </button>
         )}
 
-        <button
+        {operator && <button
           className={`la-filter-chip la-filter-chip--broken ${missingCount === 0 ? 'la-filter-chip--broken-solo' : ''}`}
           onClick={handleScanBroken}
           disabled={scanningBroken}
@@ -1002,7 +1025,7 @@ export default function LibraryAtlas() {
             ? <Loader2 size={10} className="la-spin" />
             : <AlertTriangle size={10} />}
           Scan for broken songs
-        </button>
+        </button>}
       </div>
 
       {/* Table + drawer */}
@@ -1017,7 +1040,8 @@ export default function LibraryAtlas() {
             <div className="la-state">
               <Library size={32} strokeWidth={1} style={{ color: 'var(--color-text-faint)' }} />
               <span className="text-muted">
-                Library is empty. Run <code>./start.sh scan &lt;folder&gt;</code> to import a folder of your music.
+                Library is empty. Run <code>./start.sh scan &lt;folder&gt;</code> to import a folder of your music,
+                or add one song with <code>.venv/bin/remixmate add &lt;file&gt;</code>.
               </span>
             </div>
           ) : filtered.length === 0 ? (
@@ -1086,6 +1110,7 @@ export default function LibraryAtlas() {
                         onPlay={handlePlay}
                         onAnalyze={handleAnalyze}
                         onStems={handleStems}
+                        operator={operator}
                         onDelete={handleDelete}
                         onSelect={handleSelect}
                         onExpandStems={handleExpandStems}
@@ -1123,6 +1148,7 @@ export default function LibraryAtlas() {
                         onPlay={handlePlay}
                         onAnalyze={handleAnalyze}
                         onStems={handleStems}
+                        operator={operator}
                         onDelete={handleDelete}
                         onSelect={handleSelect}
                         onExpandStems={handleExpandStems}

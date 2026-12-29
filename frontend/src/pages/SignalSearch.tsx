@@ -14,7 +14,8 @@ import {
   RefreshCw,
   BarChart2,
 } from 'lucide-react'
-import { libraryApi, analysisApi } from '@/lib/api'
+import { libraryApi, analysisApi, errorText } from '@/lib/api'
+import { useFeatures } from '@/hooks/useFeatures'
 import type { SimilarTrack, SongInfo } from '@/types'
 import './PageBase.css'
 import './SignalSearch.css'
@@ -131,6 +132,9 @@ function ResultCard({ track, rank, refSong }: ResultCardProps) {
   )
 }
 
+// The API's limits: /library/similar takes at most 20, /library/crate-search 50.
+const MAX_K = { track: 20, text: 50 }
+
 export default function SignalSearch() {
   const [mode, setMode]               = useState<'track' | 'text'>('track')
   const [refSong, setRefSong]         = useState('')
@@ -151,6 +155,8 @@ export default function SignalSearch() {
   })
 
   const songNames = useMemo(() => songs.map((s) => s.name).sort(), [songs])
+
+  const operator = useFeatures().data?.operator === true
 
   async function runSearch() {
     if (mode === 'track' ? !refSong : !textQuery.trim()) return
@@ -175,9 +181,11 @@ export default function SignalSearch() {
         )
       }
     } catch (e) {
-      let msg = e instanceof Error ? e.message : 'Search failed'
+      let msg = errorText(e, 'Search failed')
       if (msg.includes('CLAP index is empty')) {
-        msg = 'Crate index not built yet — run "Build CLAP index" on the Operations page first.'
+        msg = operator
+          ? 'Crate index not built yet — run "Build CLAP index" on the Operations page first.'
+          : 'Search by text is not ready yet: the operator has to build its index. Search by track works.'
       }
       setError(msg)
     } finally {
@@ -230,7 +238,7 @@ export default function SignalSearch() {
             <div className="ss-k-row">
               <button
                 className={`ss-k-btn ${mode === 'track' ? 'ss-k-btn--active' : ''}`}
-                onClick={() => { setMode('track'); setResults(null); setError(null) }}
+                onClick={() => { setMode('track'); setK((n) => Math.min(n, MAX_K.track)); setResults(null); setError(null) }}
               >
                 By track
               </button>
@@ -285,7 +293,7 @@ export default function SignalSearch() {
           <div className="ss-panel__section">
             <label className="ss-label">Results to fetch</label>
             <div className="ss-k-row">
-              {[5, 10, 20, 50].map((n) => (
+              {[5, 10, 20, 50].filter((n) => n <= MAX_K[mode]).map((n) => (
                 <button
                   key={n}
                   className={`ss-k-btn font-mono ${k === n ? 'ss-k-btn--active' : ''}`}

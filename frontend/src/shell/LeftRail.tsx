@@ -16,6 +16,7 @@ import {
   Radio,
   PictureInPicture2,
   LogOut,
+  PanelRight,
   UserRound,
   type LucideIcon,
 } from 'lucide-react'
@@ -111,33 +112,33 @@ function ConnectionDot() {
     })),
   )
 
-  const cls =
-    apiHealth === 'ok' && sseConnected
-      ? 'pulse-dot pulse-dot--green'
-      : apiHealth === 'degraded'
-        ? 'pulse-dot pulse-dot--amber'
-        : 'pulse-dot pulse-dot--crimson'
+  // The poller sets 'ok' while it reaches the API and 'down' when it cannot.
+  const [color, title] =
+    apiHealth === 'ok' && sseConnected ? ['green', 'Connected — live stream active']
+    : apiHealth === 'ok'               ? ['amber', 'API reachable, no live stream — checking every few seconds']
+    : apiHealth === 'degraded'         ? ['amber', 'Degraded — the API reports a problem']
+    : apiHealth === 'unknown'          ? ['amber', 'Connecting…']
+    :                                    ['crimson', 'Disconnected — the API does not answer']
 
-  const title =
-    apiHealth === 'ok' && sseConnected
-      ? 'Connected — live stream active'
-      : apiHealth === 'degraded'
-        ? 'Degraded — API reachable, no live stream'
-        : 'Disconnected'
-
-  return <span className={cls} title={title} />
+  return <span className={`pulse-dot pulse-dot--${color}`} title={title} />
 }
 
 export function LeftRail() {
   const navigate = useNavigate()
   const location = useLocation()
-  const setActiveNav = useAppStore((s) => s.setActiveNav)
+  const inspectorOpen = useAppStore((s) => s.inspectorOpen)
+  const toggleInspector = useAppStore((s) => s.toggleInspector)
   const { session, signOut } = useAuth()
   const { data: features } = useFeatures()
   const navItems = NAV_ITEMS.filter((item) => item.id !== 'ai-lab' || features?.generative === true)
 
   function handleNav(item: NavItem) {
-    setActiveNav(item.id)
+    // The widget has no shell and no way back, so it gets its own window; this
+    // tab follows only when the browser blocks the popup.
+    if (item.id === 'widget') {
+      const url = `${import.meta.env.BASE_URL}widget`
+      if (window.open(url, 'remixmate-widget', 'width=380,height=620,popup=yes')) return
+    }
     navigate(item.path)
   }
 
@@ -177,6 +178,16 @@ export function LeftRail() {
 
       {/* Bottom: legal links + sign out (when auth is on) + connection status */}
       <div className="left-rail__footer">
+        <button
+          className={`left-rail__item ${inspectorOpen ? 'left-rail__item--active' : ''}`}
+          onClick={toggleInspector}
+          title="Jobs, activity and system panel (i)"
+          aria-label="Inspector"
+          aria-pressed={inspectorOpen}
+        >
+          <PanelRight size={18} strokeWidth={1.5} />
+          <span className="left-rail__item-label">Inspect</span>
+        </button>
         <div className="left-rail__legal" aria-label="Legal">
           <button type="button" className="left-rail__legal-link" onClick={() => navigate('/legal/terms')}>
             Terms

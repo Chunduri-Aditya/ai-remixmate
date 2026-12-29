@@ -65,7 +65,8 @@ if str(_PROJECT_ROOT) not in sys.path:
 #
 # A few stores bypass paths.DATA_DIR entirely — config.py carries them as
 # relative strings ("data/metadata.db", "data/remixmate.db",
-# "data/song_embeddings.json"), consumed by track_metadata.py / database.py.
+# "data/song_embeddings.json"). track_metadata.py reads the first one;
+# nothing reads the other two today.
 # _apply_env_vars() maps REMIXMATE_METADATA_CACHE_PATH -> metadata.cache_path
 # and REMIXMATE_DATABASE_* -> database.*, so redirect those too. (audit.py's
 # log path derives from DATA_DIR directly, so REMIXMATE_DATA_DIR covers it.)
@@ -81,6 +82,9 @@ if os.environ.get("REMIXMATE_TESTS_USE_REAL_DATA") != "1":
     # The deploy env file's alias (scripts/core/paths.py); popped so the shim
     # holds even if the alias ever outranks the generic name.
     os.environ.pop("REMIXMATE_OUTPUTS_DIR", None)
+    # With DATABASE_URL set every store ignores its path and uses that database
+    # (scripts/core/db.py), so a shell that sourced the hosted env must not leak it.
+    os.environ.pop("DATABASE_URL", None)
     os.environ["REMIXMATE_DATA_DIR"] = str(_test_data_dir)
     os.environ["REMIXMATE_METADATA_CACHE_PATH"] = str(_test_data_dir / "metadata.db")
     os.environ["REMIXMATE_DATABASE_PATH"] = str(_test_data_dir / "remixmate.db")

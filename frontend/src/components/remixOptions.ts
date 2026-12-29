@@ -9,7 +9,6 @@
 export interface RemixOptions {
   // 8..64 bars (the API range); the picker offers 8/16/32, MixDeck's slider the rest.
   transition_bars: number
-  preset: string
   transition_effect: string
   bridge_beat_mode: 'none' | 'auto'
   bridge_beat_genre: string
@@ -18,7 +17,6 @@ export interface RemixOptions {
 
 export const REMIX_DEFAULTS: RemixOptions = {
   transition_bars: 16,
-  preset: 'auto',
   transition_effect: 'auto',
   bridge_beat_mode: 'none',
   bridge_beat_genre: 'auto',

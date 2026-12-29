@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/setlist", tags=["setlist"])
 
 _CSV_MAX_BYTES = 5 * 1024 * 1024
+# The search compares every pair inside the request
+_MAX_TRACKS = 500
 
 
 # ── Pydantic request/response models ─────────────────────────────────────────
@@ -38,7 +40,7 @@ class TrackIn(BaseModel):
 
 
 class OptimizeRequest(BaseModel):
-    tracks: List[TrackIn] = Field(..., min_length=2)
+    tracks: List[TrackIn] = Field(..., min_length=2, max_length=_MAX_TRACKS)
     arc: str = Field(
         "mountain",
         description="Energy arc shape: ramp_up | mountain | wave | ramp_down",
@@ -46,7 +48,6 @@ class OptimizeRequest(BaseModel):
     w_harmonic: float = Field(0.50, ge=0.0, le=1.0)
     w_bpm: float = Field(0.30, ge=0.0, le=1.0)
     w_energy: float = Field(0.20, ge=0.0, le=1.0)
-    markov_weight: float = Field(0.15, ge=0.0, le=1.0)
     genius_token: Optional[str] = Field(
         None,
         description="Genius API token for wordplay bonus (optional). "
@@ -202,12 +203,8 @@ def _build_wordplay_bonus(
     wordplay_weight: float,
 ) -> dict[tuple[str, str], float]:
     """
-    Returns {(src_spotify_id, tgt_spotify_id): bonus_float} used to
-    nudge the greedy loop toward lyric-compatible successors.
-
-    This is injected as a score adjustment; the actual greedy loop in
-    SetlistPlanner doesn't know about wordplay — we patch ``transition_cost``
-    results post-hoc via a monkey-patched override map.
+    Returns {(src_track_key, tgt_track_key): bonus} for SetlistPlanner.optimize,
+    which takes the bonus off the cost of playing that pair back to back.
     """
     from scripts.core.wordplay import TrackInput as WPTrackInput
     from scripts.core.wordplay import find_wordplay_pairs
@@ -238,28 +235,16 @@ def optimize_setlist(req: OptimizeRequest):
     """
     Optimise a JSON track list into the ideal DJ play order.
 
-    Uses weighted greedy search (harmonic + BPM + energy arc) with optional
-    Markov chain refinement and wordplay lyric bonus.
+    Uses weighted greedy search (harmonic + BPM + energy arc) with an optional
+    wordplay lyric bonus.
     """
     from scripts.core.setlist_planner import SetlistPlanner
 
     arc = _arc_enum(req.arc)
     nodes = [_track_in_to_node(t) for t in req.tracks]
 
-    # Wordplay bonus map (empty dict if no token / weight = 0)
-    # Note: SetlistPlanner doesn't natively support wordplay — we patch the
-    # energy field as a proxy signal so low-cost lyric pairs are preferred.
-    # A cleaner integration would subclass SetlistPlanner, but this is fast.
+    # Empty without a token or with weight 0
     wp_bonus = _build_wordplay_bonus(nodes, req.genius_token, req.wordplay_weight)
-
-    # Nudge energy slightly upward for tracks with strong lyric links from
-    # their predecessor — the greedy loop will prefer them.
-    if wp_bonus:
-        id_to_node = {n.spotify_id or n.name: n for n in nodes}
-        for (src_id, tgt_id), bonus in wp_bonus.items():
-            tgt = id_to_node.get(tgt_id)
-            if tgt:
-                tgt.energy = min(1.0, tgt.energy + bonus * 0.05)
 
     planner = SetlistPlanner()
     results = planner.optimize(
@@ -268,7 +253,7 @@ def optimize_setlist(req: OptimizeRequest):
         w_harmonic=req.w_harmonic,
         w_bpm=req.w_bpm,
         w_energy=req.w_energy,
-        markov_weight=req.markov_weight,
+        pair_bonus=wp_bonus,
     )
 
     setlist = [_result_to_out(r) for r in results]
@@ -321,18 +306,18 @@ def import_exportify_csv(
                    "Check that the file is a genuine Exportify export.",
         )
 
+    if len(nodes) > _MAX_TRACKS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{len(nodes)} tracks in the CSV, the limit is {_MAX_TRACKS}. Export a shorter playlist.",
+        )
+
     arc_enum = _arc_enum(arc)
 
     wp_bonus = _build_wordplay_bonus(nodes, genius_token, wordplay_weight)
-    if wp_bonus:
-        id_to_node = {(n.spotify_id or n.name): n for n in nodes}
-        for (src_id, tgt_id), bonus in wp_bonus.items():
-            tgt = id_to_node.get(tgt_id)
-            if tgt:
-                tgt.energy = min(1.0, tgt.energy + bonus * 0.05)
 
     planner = SetlistPlanner()
-    results = planner.optimize(tracks=nodes, arc=arc_enum)
+    results = planner.optimize(tracks=nodes, arc=arc_enum, pair_bonus=wp_bonus)
 
     setlist = [_result_to_out(r) for r in results]
     total_cost = results[-1].get("cumulative_cost", 0.0) if results else 0.0

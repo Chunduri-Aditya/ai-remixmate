@@ -13,6 +13,8 @@ POST /index/rebuild                    — rebuild RAG index (queued job)
 POST /library/build-clap-index         — build / update CLAP embedding index (queued job)
 """
 
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -28,6 +30,7 @@ from scripts.api.schemas import (
     CompatibilityResult,
     JobResponse,
     JobType,
+    KeyProfile,
     KeySegmentInfo,
     SectionInfo,
     StructureV1Response,
@@ -221,6 +224,34 @@ def compatibility_matches(
     return {"song": name, "min_score": min_score, **result}
 
 
+# Structures already worked out, newest last. Analysing a whole song takes
+# seconds, so one runs at a time and a repeated request costs nothing.
+_STRUCTURES_KEPT = 16
+_structures: "OrderedDict[tuple, Any]" = OrderedDict()
+_structures_lock = threading.Lock()
+
+
+def _song_structure(name: str, key_profile: str) -> Any:
+    """SongStructure of the whole song, reused while its audio files are unchanged."""
+    from scripts.core.audio_source import load_source_audio, resolve_source_file, stem_files
+    from scripts.core.dj_analysis import analyze_structure
+    from scripts.core.paths import song_dir
+
+    source = resolve_source_file(name)
+    files = ([source] if source else []) + stem_files(name)
+    stamp = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+    key = (name, key_profile, stamp)
+    with _structures_lock:
+        if key not in _structures:
+            audio, sr = load_source_audio(name, sr=44100)
+            _structures[key] = analyze_structure(
+                audio, sr, key_profile=key_profile, stems_dir=song_dir(name))
+            while len(_structures) > _STRUCTURES_KEPT:
+                _structures.popitem(last=False)
+        _structures.move_to_end(key)
+        return _structures[key]
+
+
 @router.get(
     "/analysis/v1/{name}/structure",
     response_model=StructureV1Response,
@@ -228,7 +259,7 @@ def compatibility_matches(
 )
 def song_structure_v1(
     name: str,
-    key_profile: str = Query(
+    key_profile: KeyProfile = Query(
         "auto",
         description=(
             "Tonal profile for key detection: "
@@ -254,7 +285,7 @@ def song_structure_v1(
     (bpm/key/camelot/phrase_boundaries) — no bars, no per-beat grid, no
     per-phrase key/confidence (added in §1.3). Those richer fields live only
     on the in-memory SongStructure dj_analysis.py computes, so this endpoint
-    recomputes it from audio on every call rather than reading a cache.
+    works it out from audio and keeps the last few results in memory.
 
     Unlike POST /analyze's internal 120 s analysis window (tuned for fast
     genre/BPM caching), this loads the FULL track — a structure endpoint
@@ -263,18 +294,11 @@ def song_structure_v1(
     per-phrase key here. analyze_structure() runs ~2-5 s for a typical
     5-minute track, so this is still a synchronous GET, not a queued job.
     """
-    from scripts.core.analysis_pipeline import _load_song_audio
-    from scripts.core.dj_analysis import analyze_structure
-    from scripts.core.paths import song_dir
-
     _require_song(name)
-    sr = 44100
     try:
-        audio = _load_song_audio(name, sr=sr, duration=None)
+        struct = _song_structure(name, key_profile)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-
-    struct = analyze_structure(audio, sr, key_profile=key_profile, stems_dir=song_dir(name))
 
     return StructureV1Response(
         song=name,
@@ -328,7 +352,7 @@ def song_structure_v1(
 def analyze_song(
     req: AnalyzeRequest,
     background_tasks: BackgroundTasks = None,
-    key_profile: str = Query(
+    key_profile: KeyProfile = Query(
         "auto",
         description=(
             "Tonal profile for key detection: "
@@ -354,9 +378,9 @@ def recommend_songs(
     """
     Return the top compatible songs for a given library track.
 
-    Uses a per-song ``meta.json`` BPM cache for instant lookups.
-    On first call the cache is populated lazily (up to 120 uncached songs),
-    which may take 20–30 s; subsequent calls are typically < 1 s.
+    Analysed songs come from their ``meta.json``. The first call after a start
+    also estimates the tempo of up to 120 unanalysed songs, which may take
+    20–30 s; later calls are typically < 1 s. Nothing is written.
     """
     from scripts.core.recommend import get_recommendations
 
@@ -383,14 +407,11 @@ def similar_songs(
     try:
         from scripts.core.music_index import get_index
         idx = get_index()
-        # Upsert if not yet indexed
+        # An unindexed song is added in memory only: a GET must not write to
+        # the shared library or the index file
         if name not in idx._songs:
-            idx.upsert_song(name)
+            idx.upsert_song(name, persist=False)
         results = idx.search(name, k=k)
-        if not results:
-            # Cold start: try to upsert and retry
-            idx.upsert_song(name)
-            results = idx.search(name, k=k)
         return {"source": name, "similar": results, "engine": "rag_vector"}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))

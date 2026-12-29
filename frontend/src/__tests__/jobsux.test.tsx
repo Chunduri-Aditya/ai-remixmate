@@ -144,7 +144,7 @@ describe('useJobPoller', () => {
 describe('Inspector Retry', () => {
   const request = {
     song_a: 'alpha', song_b: 'beta',
-    transition_bars: 32, preset: 'techno',
+    transition_bars: 32,
     bridge_beat_mode: 'auto', bridge_beat_genre: 'house', bridge_beat_intensity: 0.6,
     bridge_beat_path: null, transition_effect: 'stepped',
   }
@@ -170,9 +170,9 @@ describe('Inspector Retry', () => {
     await waitFor(() => expect(useAppStore.getState().jobs['retried-1']).toBeDefined())
   })
 
-  it('replays a dj_chain request including its non default fields', async () => {
+  it('replays a chain (a dj_remix job with songs[]) including its non default fields', async () => {
     const chainRequest = {
-      songs: ['a', 'b', 'c'], transition_bars: 8, preset: 'house',
+      songs: ['a', 'b', 'c'], transition_bars: 8,
       bridge_beat_mode: 'none', bridge_beat_genre: 'auto', bridge_beat_intensity: 0.38,
       bridge_beat_path: null, transition_effect: 'echo',
     }
@@ -181,7 +181,7 @@ describe('Inspector Retry', () => {
         ? { status: 202, json: { job_id: 'retried-chain' } }
         : { status: 200, json: {} }
     seedStore([job({
-      job_id: 'failed-chain', status: 'FAILED', type: 'dj_chain', progress: 0,
+      job_id: 'failed-chain', status: 'FAILED', type: 'dj_remix', progress: 0,
       meta: { songs: ['a', 'b', 'c'], n: 3, request: chainRequest },
     })])
     render(<MemoryRouter><RightInspector /></MemoryRouter>)

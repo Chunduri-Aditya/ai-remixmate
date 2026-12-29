@@ -21,6 +21,9 @@ from typing import Dict
 import librosa
 import numpy as np
 
+from scripts.core.key_detection import NOTE_NAMES
+from scripts.core.musical_analysis import CAMELOT_WHEEL
+
 # Audio processing constants — pulled from central config, with fallback defaults
 # so this module stays importable even before config is fully initialised.
 try:
@@ -90,18 +93,7 @@ class AudioMetrics:
     """Comprehensive audio quality metrics calculator."""
 
     def __init__(self):
-        self.camelot_wheel = self._init_camelot_wheel()
-
-    def _init_camelot_wheel(self) -> Dict[str, int]:
-        """Initialize Camelot wheel mapping for key compatibility."""
-        return {
-            # Major keys
-            'C': 8, 'G': 9, 'D': 10, 'A': 11, 'E': 12, 'B': 1, 'F#': 2, 'C#': 3,
-            'G#': 4, 'D#': 5, 'A#': 6, 'F': 7,
-            # Minor keys
-            'Am': 5, 'Em': 6, 'Bm': 7, 'F#m': 8, 'C#m': 9, 'G#m': 10, 'D#m': 11,
-            'A#m': 12, 'Fm': 1, 'Cm': 2, 'Gm': 3, 'Dm': 4
-        }
+        self.camelot_wheel = CAMELOT_WHEEL
 
     def detect_key(self, audio: np.ndarray, sr: int) -> str:
         """Detect musical key using chroma analysis."""
@@ -130,11 +122,9 @@ class AudioMetrics:
             best_key_idx = np.argmax(key_correlations)
 
             if best_key_idx < 12:  # Major key
-                key_names = ['C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#', 'G#', 'D#', 'A#', 'F']
-                return key_names[best_key_idx]
+                return NOTE_NAMES[best_key_idx]
             else:  # Minor key
-                key_names = ['Am', 'Em', 'Bm', 'F#m', 'C#m', 'G#m', 'D#m', 'A#m', 'Fm', 'Cm', 'Gm', 'Dm']
-                return key_names[best_key_idx - 12]
+                return NOTE_NAMES[best_key_idx - 12] + "m"
 
         except Exception:
             return 'C'  # Default fallback

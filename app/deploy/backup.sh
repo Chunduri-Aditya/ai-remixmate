@@ -5,6 +5,9 @@ set -euo pipefail
 # Requires DATABASE_URL, from the environment or /etc/remixmate.env.
 # Dumps and archives older than 14 days are pruned.
 
+# Dumps hold user data: files 600, folders 700, for this user only.
+umask 077
+
 # Read the env file line by line (KEY=value) instead of sourcing it, so the
 # file is never executed as shell. Only the keys this script uses are taken,
 # and a value already set in the environment wins.
@@ -46,6 +49,20 @@ OUTPUTS_ARCHIVE="$BACKUP_DIR/remixmate-outputs-$TIMESTAMP.tar.gz"
 
 # pg_dump rejects the SQLAlchemy driver form postgresql+psycopg://
 PG_URL="${DATABASE_URL/postgresql+psycopg:/postgresql:}"
+
+# Arguments show in ps, so the password goes to pg_dump through PGPASSWORD and
+# the URL it gets carries only the user name.
+PG_SCHEME="${PG_URL%%://*}"
+PG_REST="${PG_URL#*://}"
+PG_AUTHORITY="${PG_REST%%/*}"
+if [[ "$PG_AUTHORITY" == *:*@* ]]; then
+  PG_USERINFO="${PG_AUTHORITY%@*}"
+  PG_PASSWORD_ENC="${PG_USERINFO#*:}"
+  PG_PASSWORD_ENC="${PG_PASSWORD_ENC//\\/\\\\}"  # keep a literal backslash through %b
+  PGPASSWORD="$(printf '%b' "${PG_PASSWORD_ENC//%/\\x}")"
+  export PGPASSWORD
+  PG_URL="$PG_SCHEME://${PG_USERINFO%%:*}@${PG_AUTHORITY##*@}${PG_REST#"$PG_AUTHORITY"}"
+fi
 
 echo "==> Creating backup directory..."
 mkdir -p "$BACKUP_DIR"

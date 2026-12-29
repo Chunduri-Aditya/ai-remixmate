@@ -275,6 +275,14 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertIn("/opt/remixmate/outputs", paths)
 
 
+class DockerIgnoreTests(unittest.TestCase):
+    def test_local_keys_notes_and_runs_stay_out_of_the_image(self):
+        ignored = {line.strip().rstrip("/") for line in _read(ROOT / ".dockerignore").splitlines()}
+        wanted = {"certs", ".env", ".env.*", "app/deploy/remixmate.env", ".streamlit/secrets.toml", "config.local.yaml",
+                  "runs", "graphify-out", ".claude", "MEMORY.md", "STATE.md", ".task"}
+        self.assertEqual(wanted - ignored, set())
+
+
 class CaddyfileTests(unittest.TestCase):
     def setUp(self):
         self.text = _read(CADDYFILE)

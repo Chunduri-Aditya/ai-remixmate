@@ -3278,7 +3278,7 @@ elif page == "🎛️ DJ Remix":
     with col1:
         bars = st.select_slider("Transition length (bars)", options=[8, 16, 32], value=16)
     with col2:
-        preset = st.selectbox("Genre preset", ["auto", "house", "techno", "hiphop", "trap",
+        preset = st.selectbox("Starter beat genre", ["auto", "house", "techno", "hiphop", "trap",
                                                 "pop", "rnb", "dnb", "ambient", "rock", "jazz"])
 
     # ── Beat Bridge ─────────────────────────────────────────────────────────
@@ -3413,7 +3413,6 @@ elif page == "🎛️ DJ Remix":
                 "song_a":                song_a,
                 "song_b":                song_b,
                 "transition_bars":       bars,
-                "preset":                preset,
                 "bridge_beat_mode":      api_mode,
                 "bridge_beat_genre":     bridge_beat_genre,
                 "bridge_beat_intensity": bridge_beat_intensity,
@@ -3624,13 +3623,7 @@ elif page == "🎚️ DJ Chain":
     st.divider()
     st.markdown("### ⚙️ Transition settings")
     st.caption("Applied to every transition in the chain.")
-    col1, col2 = st.columns(2)
-    with col1:
-        chain_bars   = st.select_slider("Bars per transition", options=[8, 16, 32], value=16, key="chain_bars")
-    with col2:
-        chain_preset = st.selectbox("Genre preset", ["auto", "house", "techno", "hiphop", "trap",
-                                                      "pop", "rnb", "dnb", "ambient", "rock", "jazz"],
-                                    key="chain_preset")
+    chain_bars = st.select_slider("Bars per transition", options=[8, 16, 32], value=16, key="chain_bars")
 
     # ── Beat Bridge ───────────────────────────────────────────────────────
     st.divider()
@@ -3739,7 +3732,6 @@ elif page == "🎚️ DJ Chain":
         payload = {
             "songs":                selected_songs,
             "transition_bars":      chain_bars,
-            "preset":               chain_preset,
             "bridge_beat_mode":     chain_api_mode,
             "bridge_beat_genre":    chain_bridge_genre,
             "bridge_beat_intensity": chain_bridge_intensity,

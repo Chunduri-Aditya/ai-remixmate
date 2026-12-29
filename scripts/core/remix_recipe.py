@@ -11,7 +11,7 @@ Background: added 2026-06-30 after auditing ai_remixmate_feature_lab/, an
 isolated Codex-built sandbox. Everything else in that lab (compatibility
 scoring, transition planning, automix ordering, track ranking) duplicated
 already-better-calibrated production logic (the SetFlow formula in
-track_metadata.py, psychoacoustic consonance + TIV scoring in
+track_metadata.py, key consonance + TIV scoring in
 dj_analysis.py/tiv_scoring.py, and the Markov/energy-arc optimizer in
 setlist_planner.py) and was intentionally not ported. A plain-language
 recipe generator was the one piece with no existing production equivalent,
@@ -29,7 +29,7 @@ from scripts.core.dj_analysis import SongStructure, TransitionPlan
 
 log = logging.getLogger(__name__)
 
-# Harmonic quality (TIV if available, else psychoacoustic consonance) at or
+# Harmonic quality (TIV if available, else key consonance) at or
 # above this value is considered safe for a full phrase-aligned blend.
 # Below it, recommend a shorter, more controlled blend instead.
 _PHRASE_BLEND_QUALITY_THRESHOLD = 0.55
@@ -96,7 +96,7 @@ def generate_remix_recipe(
         Output of scripts.core.dj_analysis.plan_transition(song_a, song_b).
     """
     # Prefer the continuous TIV harmonic score when chroma was available;
-    # fall back to psychoacoustic consonance. harmonic_score defaults to
+    # fall back to key consonance. harmonic_score defaults to
     # -1.0 (sentinel for "not computed") rather than a real score.
     raw_quality = plan.tiv_compatibility if plan.tiv_compatibility is not None else plan.harmonic_score
     quality_known = raw_quality is not None and raw_quality >= 0.0

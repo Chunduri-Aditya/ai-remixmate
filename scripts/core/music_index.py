@@ -11,7 +11,7 @@ weighted cosine-similarity matmul — sub-millisecond on hundreds of songs.
 
 Vector layout (35 dims):
   dim  0        bpm_norm          bpm / 200.0 (clipped [0,1])
-  dims 1–12     key_onehot[12]    one-hot for root note C=0 … B=11
+  dims 1–12     key_scale[12]     unit vector over the seven notes of the key's scale
   dim  13       mode              1.0 = major, 0.0 = minor
   dim  14       energy_mean       [0,1]
   dim  15       energy_std        [0,1]
@@ -26,7 +26,7 @@ Vector layout (35 dims):
 
 Default segment weights (applied before cosine similarity):
   BPM          0.40   — tempo is the #1 DJ-mixing constraint
-  Key one-hot  0.30   — harmonic compatibility (Camelot wheel)
+  Key scale    0.30   — harmonic compatibility (related keys share notes)
   Mode         0.05   — major / minor feel
   Energy       0.10   — dynamics match
   Rhythm       0.08   — groove compatibility
@@ -87,7 +87,7 @@ _NOTE_IDX: Dict[str, int] = {
 # Default weights — one per vector dimension
 _DEFAULT_WEIGHTS = np.array([
     0.40,                    # dim 0: bpm_norm
-    *([0.025] * 12),         # dims 1-12: key_onehot  (0.025×12 = 0.30 total)
+    *([0.025] * 12),         # dims 1-12: scale notes of the key
     0.05,                    # dim 13: mode
     0.04, 0.03, 0.03,        # dims 14-16: energy
     0.03, 0.03, 0.02,        # dims 17-19: rhythm
@@ -100,6 +100,18 @@ _DEFAULT_WEIGHTS = np.array([
 # ---------------------------------------------------------------------------
 # Vector construction
 # ---------------------------------------------------------------------------
+
+def _scale_notes(tonic: int, major: bool) -> np.ndarray:
+    """Unit vector over the 12 notes, set where the key's scale has one.
+
+    Related keys share notes, so they come out close: A minor equals C major,
+    and C major against G major shares six of seven.
+    """
+    root = tonic if major else (tonic + 3) % 12   # relative major
+    vec = np.zeros(12, dtype=np.float32)
+    vec[[(root + step) % 12 for step in (0, 2, 4, 5, 7, 9, 11)]] = 1.0 / np.sqrt(7.0)
+    return vec
+
 
 def _build_vector(data: Dict[str, Any]) -> Optional[np.ndarray]:
     """
@@ -118,13 +130,13 @@ def _build_vector(data: Dict[str, Any]) -> Optional[np.ndarray]:
             return None   # can't build a useful vector without BPM
         vec[0] = float(np.clip(bpm / 200.0, 0.0, 1.0))
 
-        # ── dims 1-12: key one-hot ────────────────────────────────────────
-        key_name = str(data.get("key") or data.get("key_name") or "C")
-        idx = _NOTE_IDX.get(key_name, 0)
-        vec[1 + idx] = 1.0
+        # ── dims 1-12: scale notes of the key (zeros = key unknown) ───────
+        mode = str(data.get("mode") or "major").lower()
+        tonic = _NOTE_IDX.get(str(data.get("key") or data.get("key_name") or ""))
+        if tonic is not None:
+            vec[1:13] = _scale_notes(tonic, mode == "major")
 
         # ── dim 13: mode ──────────────────────────────────────────────────
-        mode = str(data.get("mode") or "major").lower()
         vec[13] = 1.0 if mode == "major" else 0.0
 
         # ── dims 14-16: energy ────────────────────────────────────────────
@@ -203,8 +215,7 @@ def _quick_features(song_name: str, sr: int = 22050, duration: float = 30.0) -> 
             data["key"]  = key_name
             data["mode"] = mode
         except Exception:
-            data["key"]  = "C"
-            data["mode"] = "major"
+            pass   # key unknown
 
         # Energy
         rms = librosa.feature.rms(y=audio)[0]
@@ -319,6 +330,9 @@ class MusicIndex:
                 raw = json.loads(INDEX_PATH.read_text())
                 for entry in raw.get("songs", {}).values():
                     rec = _SongRecord.from_dict(entry)
+                    if raw.get("version", 0) < 3:   # held the tonic alone before
+                        rec.vector[1:13] = _scale_notes(
+                            int(np.argmax(rec.vector[1:13])), rec.vector[13] >= 0.5)
                     self._songs[rec.name] = rec
                 log.info("MusicIndex loaded: %d songs from %s", len(self._songs), INDEX_PATH)
         except Exception as exc:
@@ -330,7 +344,7 @@ class MusicIndex:
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             payload = {
-                "version":    2,
+                "version":    3,
                 "saved_at":   time.time(),
                 "songs":      {name: rec.to_dict() for name, rec in self._songs.items()},
             }
@@ -340,7 +354,7 @@ class MusicIndex:
 
     # ── Upsert ───────────────────────────────────────────────────────────────
 
-    def upsert_song(self, song_name: str) -> bool:
+    def upsert_song(self, song_name: str, persist: bool = True) -> bool:
         """
         Compute (or refresh) the feature vector for ``song_name`` and store it.
 
@@ -348,6 +362,9 @@ class MusicIndex:
           1. meta.json in the song directory (written by task_analyze / recommend)
           2. Quick 30-second audio analysis from the audio_source resolution
              (full.wav, full_enhanced.wav, then FLAC or WAV stems)
+
+        ``persist=False`` keeps the result in memory: neither meta.json nor the
+        index file is written.
 
         Returns True on success, False if no audio was found or the folder is
         a playlist artifact (same guard as ``rebuild``).
@@ -383,10 +400,11 @@ class MusicIndex:
             meta.update(fresh)
 
             # Persist enriched meta back to meta.json
-            try:
-                meta_path.write_text(json.dumps(meta))
-            except Exception:
-                pass
+            if persist:
+                try:
+                    meta_path.write_text(json.dumps(meta))
+                except Exception as exc:
+                    log.warning("upsert_song: could not write meta.json for %s: %s", song_name, exc)
 
             vec = _build_vector(meta)
 
@@ -411,7 +429,8 @@ class MusicIndex:
                 meta       = {k: v for k, v in record_meta.items() if v is not None},
                 indexed_at = time.time(),
             )
-            self._save()
+            if persist:
+                self._save()
 
         log.info("MusicIndex: upserted '%s' (bpm=%.1f)", song_name,
                  float(meta.get("bpm") or 0))

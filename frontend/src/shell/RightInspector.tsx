@@ -10,7 +10,8 @@ import { useNavigate } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, selectRecentJobs, type ActivityEntry } from '@/stores/appStore'
 import { useJobTimer } from '@/hooks/useJobTimer'
-import { remixApi, feedbackApi, jobsApi } from '@/lib/api'
+import { useToast } from '@/components/toastContext'
+import { remixApi, feedbackApi, jobsApi, errorText } from '@/lib/api'
 import type { Job, DJRemixRequest, DJPreviewRequest } from '@/types'
 import './RightInspector.css'
 
@@ -60,7 +61,7 @@ function RunningTimer({ job }: { job: Job }) {
 }
 
 // Song-pair context for feedback telemetry (SELF_IMPROVING_DJ_RESEARCH.md
-// §3) — dj_chain jobs carry songs[] instead of song_a/song_b; first/last is
+// §3) — chain jobs carry songs[] instead of song_a/song_b; first/last is
 // an approximation, same tradeoff MixVault.tsx makes for the same reason.
 function feedbackSongPair(job: Job): { songA?: string; songB?: string } {
   const meta = (job.meta as { song_a?: string; song_b?: string; songs?: string[] }) ?? {}
@@ -71,6 +72,7 @@ function feedbackSongPair(job: Job): { songA?: string; songB?: string } {
 
 function JobCard({ job }: { job: Job }) {
   const removeJob = useAppStore((s) => s.removeJob)
+  const { push } = useToast()
   const navigate = useNavigate()
 
   // The card goes only once the backend confirms; a failed DELETE leaves the
@@ -82,7 +84,7 @@ function JobCard({ job }: { job: Job }) {
     } catch (err) {
       useAppStore.getState().pushActivity({
         level: 'error', job_id: job.job_id,
-        message: `Cancel failed for ${job.type}: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Cancel failed for ${job.type}: ${errorText(err)}`,
       })
     }
   }
@@ -140,18 +142,21 @@ function JobCard({ job }: { job: Job }) {
           : await remixApi.create(request as unknown as DJRemixRequest)
       } else if (job.type === 'dj_remix' && meta.song_a && meta.song_b) {
         res = await remixApi.create({ song_a: meta.song_a as string, song_b: meta.song_b as string })
-      } else if (job.type === 'dj_chain' && Array.isArray(meta.songs)) {
+      } else if (Array.isArray(meta.songs)) {
         res = await remixApi.chain(meta.songs as string[])
       } else {
-        return
+        throw new Error('the job does not say which songs it used')
       }
       upsertJob({
         job_id: res.job_id, status: 'PENDING', type: job.type,
         progress: 0, message: 'Retrying…',
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       })
-    } catch {
-      // silently ignore — user sees the existing error card
+    } catch (err) {
+      useAppStore.getState().pushActivity({
+        level: 'error', job_id: job.job_id, message: `Retry failed for ${job.type}: ${errorText(err)}`,
+      })
+      push({ level: 'error', message: `Retry failed: ${errorText(err)}` })
     }
   }
 
@@ -206,13 +211,13 @@ function JobCard({ job }: { job: Job }) {
         </button>
       )}
 
-      {job.status === 'FAILED' && (job.type === 'dj_remix' || job.type === 'dj_chain') && (
+      {job.status === 'FAILED' && job.type === 'dj_remix' && (
         <button className="inspector-job-card__retry" onClick={handleRetry}>
           ↺ Retry
         </button>
       )}
 
-      {job.status === 'COMPLETED' && (job.type === 'dj_remix' || job.type === 'dj_chain') && (
+      {job.status === 'COMPLETED' && job.type === 'dj_remix' && (
         <div className="inspector-job-card__feedback">
           <button
             className={`inspector-job-card__thumb ${feedbackSent === 'up' ? 'inspector-job-card__thumb--active' : ''}`}

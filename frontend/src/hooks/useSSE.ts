@@ -5,6 +5,7 @@
    ============================================================ */
 
 import { useEffect, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useAppStore } from '@/stores/appStore'
 import { normalizeJob, EVENTS_URL } from '@/lib/api'
 import type { SSEEvent, HeartbeatData } from '@/types'
@@ -13,11 +14,16 @@ const SSE_URL = EVENTS_URL
 const MIN_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 30_000
 
+// What a page shows about songs; stale once one was analyzed, split or deleted.
+const LIBRARY_QUERIES = ['library-atlas', 'library-count', 'song-detail', 'compat-matches', 'similar']
+
 export function useSSE() {
   const esRef = useRef<EventSource | null>(null)
   const reconnectDelay = useRef(MIN_RECONNECT_MS)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unmounted = useRef(false)
+  const libraryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const queryClient = useQueryClient()
 
   const {
     setSseConnected,
@@ -74,7 +80,7 @@ export function useSSE() {
     switch (event.type) {
       case 'heartbeat': {
         const d = event.data as HeartbeatData
-        setUptimeSeconds(d.uptime_seconds)
+        if (typeof d.uptime_seconds === 'number') setUptimeSeconds(d.uptime_seconds)
         setApiHealth('ok')
         if (d.machine_profile) setMachineProfile(d.machine_profile)
         break
@@ -122,6 +128,11 @@ export function useSSE() {
 
       case 'library_changed': {
         pushActivity({ level: 'info', message: 'Library updated' })
+        // One refetch for a burst: a bulk analyze sends one event per song.
+        if (libraryTimer.current) clearTimeout(libraryTimer.current)
+        libraryTimer.current = setTimeout(() => {
+          for (const key of LIBRARY_QUERIES) void queryClient.invalidateQueries({ queryKey: [key] })
+        }, 1_000)
         break
       }
 
@@ -143,6 +154,7 @@ export function useSSE() {
     return () => {
       unmounted.current = true
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+      if (libraryTimer.current) clearTimeout(libraryTimer.current)
       esRef.current?.close()
       setSseConnected(false)
     }

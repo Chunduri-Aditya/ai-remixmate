@@ -54,7 +54,7 @@ def task_stem_split(
     job_id: str,
     song: str,
     enhance: bool = True,
-    model: str = "htdemucs",
+    model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Enhance then Demucs-split a single library song.
@@ -92,7 +92,7 @@ def task_batch_stem_split(
     job_id: str,
     songs: list,
     enhance: bool = True,
-    model: str = "htdemucs",
+    model: Optional[str] = None,
     skip_existing: bool = True,
 ) -> Dict[str, Any]:
     """

@@ -139,12 +139,12 @@ class TestRecommend:
         assert "Shell" not in names, "song with no audio was recommended"
 
     def test_quick_bpm_resolves_full_enhanced_wav(self, lib):
-        from scripts.core.recommend import get_or_cache_bpm
+        from scripts.core.recommend import get_or_estimate_bpm
 
         d = lib / "Enhanced Uncached"
         _write(d / "full_enhanced.wav", _clicks(120.0, 12.0))
 
-        bpm = get_or_cache_bpm(d)
+        bpm = get_or_estimate_bpm(d)
         assert bpm is not None and bpm > 0, "no BPM from a full_enhanced.wav only song"
 
 
@@ -182,26 +182,16 @@ class TestCrateDigger:
         def _no_clap():
             raise ImportError("laion_clap not installed (test)")
 
-        # The 35-D fallback reads MusicIndex._embeddings, an attribute
-        # MusicIndex never defines; that defect is outside B3.4, so the embed
-        # step is stubbed to isolate audio resolution. The stub records which
-        # songs reached it, which only happens once an audio file resolved.
-        embedded: list = []
-
-        def _fake_embed(self, name, audio, sr):
-            assert len(audio) > 0 and sr > 0
-            embedded.append(name)
-            v = np.ones(cd.CLAP_DIM, dtype=np.float32)
-            return v / np.linalg.norm(v)
-
         monkeypatch.setattr(cd, "_load_clap_model", _no_clap)
-        monkeypatch.setattr(cd.CrateDigger, "_fallback_embed", _fake_embed)
+        (d / "meta.json").write_text(json.dumps({"bpm": 128.0, "energy_mean": 0.31}))
 
         digger = cd.CrateDigger()
         n = digger.index_library(library_dir=lib)
 
-        assert embedded == ["Enhanced Only"], f"embedded={embedded}"
         assert n == 1
+        # The 35-D fallback found the song in the music index
+        assert np.linalg.norm(digger._embeddings[0]) == pytest.approx(1.0, abs=1e-5)
+        assert digger._meta[0]["energy"] == 0.31
         assert "Enhanced Only" in digger._name_to_idx
         assert "Shell" not in digger._name_to_idx
 

@@ -1,0 +1,29 @@
+Command, from the project folder: ./scripts/demo.sh
+Run on 2026-12-26 at commit 61a4964, after the fixes on this branch. Exit code 0. Raw output (the OMP line is a
+warning from the locked down shell it ran in):
+
+OMP: Warning #179: Function Can't set size of /tmp file failed:
+Two sample songs, made for this demo
+  Sample A                      120.0 beats per minute, A minor
+  Sample B                      126.0 beats per minute, B minor
+
+What the engine heard
+  Sample A                      120.0 beats per minute, A minor (8A on the DJ key wheel)
+  Sample B                      126.1 beats per minute, B minor (10A on the DJ key wheel)
+
+The plan it made
+  Overlap      1:20 to 1:36 (8 bars, 16 s)
+  Bass handover at 1:28, so two basslines never play together
+  Tempo        song B plays at 95.2 percent of its speed
+  Key          song B is moved by -2 semitones
+
+Checks on the finished file            RemixMate       plain fade
+  Overlap starts, against a true bar   -10 ms
+  Tempo once song B plays alone        120.0 BPM       126.0 BPM
+  Key once song B plays alone          A minor         B minor
+  Drums off song A's beat, typical     9 ms            107 ms
+  Drums off song A's beat, worst       25 ms           249 ms
+  Loudness (target -14 LUFS)           -14.1 LUFS
+  All checks passed
+
+Mix: runs/demo/mix.wav (2:25, made in 49 s)

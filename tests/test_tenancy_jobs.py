@@ -210,7 +210,7 @@ class TestFeedbackBackfillOwnership:
         from scripts.core import feedback_store as fs
 
         current_user.set("u1")
-        self.job_id = job_store.create_job(JobType.DJ_REMIX, {"transition_bars": 16, "preset": "club"})
+        self.job_id = job_store.create_job(JobType.DJ_REMIX, {"request": {"transition_bars": 16, "transition_effect": "echo"}})
         current_user.set(DEFAULT_USER)
 
         self.logged: list[dict[str, Any]] = []
@@ -249,7 +249,7 @@ class TestFeedbackBackfillOwnership:
         assert len(self.logged) == 1
         ctx = self.logged[0]["context"] or {}
         assert ctx.get("transition_bars") == 16
-        assert ctx.get("preset") == "club"
+        assert ctx.get("effect") == "echo"
 
 
 # ---------------------------------------------------------------------------
@@ -351,8 +351,9 @@ async def test_heartbeat_reaches_both_with_only_own_active_jobs_and_clients(even
     assert len(hb2) == 1, hb2
 
     d1, d2 = hb1[0]["data"], hb2[0]["data"]
-    assert set(d1) == {"active_jobs", "clients"}, f"heartbeat carries extra fields: {sorted(d1)}"
-    assert set(d2) == {"active_jobs", "clients"}, f"heartbeat carries extra fields: {sorted(d2)}"
+    fields = {"active_jobs", "clients", "uptime_seconds"}
+    assert set(d1) == fields, f"heartbeat carries extra fields: {sorted(d1)}"
+    assert set(d2) == fields, f"heartbeat carries extra fields: {sorted(d2)}"
     assert d1["active_jobs"] == 2
     assert d2["active_jobs"] == 0
     assert d1["clients"] == 2 and d2["clients"] == 2

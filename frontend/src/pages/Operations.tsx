@@ -1,8 +1,9 @@
 /* ============================================================
    AI RemixMate — Operations
    Library operations: processing status, storage, maintenance.
-   The catalogue is operator-curated (see scripts/download.py); there is
-   no in-app track acquisition. Add tracks with the operator ingest tool.
+   There is no in-app track acquisition: songs come from `./start.sh scan`
+   (a folder), `remixmate add` (one file) or scripts/download.py (the
+   operator ingest tool).
    ============================================================ */
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -17,7 +18,7 @@ import {
   Eye,
   BarChart3,
 } from 'lucide-react'
-import { analysisApi, libraryApi, storageApi } from '@/lib/api'
+import { analysisApi, errorText, libraryApi, storageApi } from '@/lib/api'
 import { useFeatures } from '@/hooks/useFeatures'
 import type { ProcessingStatus, StorageStatus } from '@/types'
 import './PageBase.css'
@@ -66,8 +67,9 @@ function ProcessingQueuePanel() {
   const { data, isError } = useQuery<ProcessingStatus>({
     queryKey: ['processing-status'],
     queryFn: libraryApi.processingStatus,
-    refetchInterval: 1000,   // live — updates every second as downloads/analysis land
-    refetchIntervalInBackground: true,
+    // Live while the tab is in front. Each call scans the library on the
+    // server, so a hidden tab stops asking.
+    refetchInterval: 1000,
   })
 
   if (isError) return null
@@ -91,12 +93,15 @@ function ProcessingQueuePanel() {
   )
 }
 
-// --- Storage panel (size cap, prune, eviction) ---
+// --- Storage panel (size cap for everyone; prune and eviction for the operator) ---
 
-function StoragePanel() {
-  const [busy, setBusy] = useState<'prune' | 'evict-preview' | 'evict-run' | null>(null)
+const songCount = (n: number) => `${n} song${n === 1 ? '' : 's'}`
+
+function StoragePanel({ operator }: { operator: boolean }) {
+  const [busy, setBusy] = useState<'prune-preview' | 'prune-run' | 'evict-preview' | 'evict-run' | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [previewNames, setPreviewNames] = useState<string[] | null>(null)
+  const [pruneNames, setPruneNames] = useState<string[] | null>(null)
 
   const { data, refetch, isError } = useQuery<StorageStatus>({
     queryKey: ['storage-status'],
@@ -107,21 +112,48 @@ function StoragePanel() {
   if (isError || !data) return null
   const storage = data   // narrow once — closures below can't see the guard above
 
+  const listed = pruneNames ?? previewNames ?? []
+
   const pct = storage.cap_gb > 0 ? Math.min(100, (storage.total_size_gb / storage.cap_gb) * 100) : 0
 
-  async function runPrune() {
-    setBusy('prune')
+  // Step 1 asks the server what a prune would delete and deletes nothing;
+  // step 2 is a second button that names the count. The original files cannot
+  // be fetched again, so there is no one click path.
+  async function previewPrune() {
+    setBusy('prune-preview')
     setNotice(null)
+    setPreviewNames(null)
     try {
-      const r = await storageApi.prune()
+      const r = await storageApi.prune(true)
+      setPruneNames(r.pruned)
       setNotice(
         r.pruned.length > 0
-          ? `Pruned full.wav for ${r.pruned.length} song${r.pruned.length === 1 ? '' : 's'} — freed ${r.freed_mb.toFixed(0)} MB.`
+          ? `This would delete the original full mix of ${songCount(r.pruned.length)} and free ${r.freed_mb.toFixed(0)} MB. `
+            + 'The stems stay. The originals cannot be brought back.'
           : 'Nothing to prune — every song with complete stems already has its source WAV removed.',
       )
+    } catch (e) {
+      setNotice(errorText(e, 'Preview failed.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function cancelPrune() {
+    setPruneNames(null)
+    setNotice(null)
+  }
+
+  async function runPrune() {
+    setBusy('prune-run')
+    setNotice(null)
+    try {
+      const r = await storageApi.prune(false)
+      setNotice(`Deleted the full mix of ${songCount(r.pruned.length)}, freed ${r.freed_mb.toFixed(0)} MB.`)
+      setPruneNames(null)
       refetch()
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Prune failed.')
+      setNotice(errorText(e, 'Prune failed.'))
     } finally {
       setBusy(null)
     }
@@ -130,6 +162,7 @@ function StoragePanel() {
   async function previewEvict() {
     setBusy('evict-preview')
     setNotice(null)
+    setPruneNames(null)
     try {
       const r = await storageApi.evict(undefined, true)
       setPreviewNames(r.evicted)
@@ -139,7 +172,7 @@ function StoragePanel() {
           : 'Library is within cap — nothing would be evicted.',
       )
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Preview failed.')
+      setNotice(errorText(e, 'Preview failed.'))
     } finally {
       setBusy(null)
     }
@@ -159,7 +192,7 @@ function StoragePanel() {
       setPreviewNames(null)
       refetch()
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Eviction failed.')
+      setNotice(errorText(e, 'Eviction failed.'))
     } finally {
       setBusy(null)
     }
@@ -196,24 +229,36 @@ function StoragePanel() {
           set <code>library.library_dir</code> in <code>config.local.yaml</code> to an absolute path and restart the API.
         </p>
 
-        {notice && <div className="ops-storage__notice">{notice}</div>}
+        {notice && <div className="ops-storage__notice" role="status">{notice}</div>}
 
-        {previewNames && previewNames.length > 0 && (
+        {listed.length > 0 && (
           <ul className="ops-bucket__list" style={{ padding: 0 }}>
-            {previewNames.slice(0, 20).map((n) => (
+            {listed.slice(0, 20).map((n) => (
               <li key={n} className="ops-bucket__item text-muted">{n}</li>
             ))}
-            {previewNames.length > 20 && (
-              <li className="ops-bucket__item text-muted">…and {previewNames.length - 20} more</li>
+            {listed.length > 20 && (
+              <li className="ops-bucket__item text-muted">…and {listed.length - 20} more</li>
             )}
           </ul>
         )}
 
-        <div className="ops-storage__actions">
-          <button className="ops-job__btn" disabled={busy !== null} onClick={runPrune}>
-            <Scissors size={12} />
-            {busy === 'prune' ? 'Pruning…' : 'Prune source WAVs (free space, keeps stems)'}
-          </button>
+        {operator && <div className="ops-storage__actions">
+          {pruneNames && pruneNames.length > 0 ? (
+            <>
+              <button className="ops-job__btn ops-job__btn--danger" disabled={busy !== null} onClick={runPrune}>
+                <Trash2 size={12} />
+                {busy === 'prune-run' ? 'Deleting…' : `Delete the full mix of ${songCount(pruneNames.length)}`}
+              </button>
+              <button className="ops-job__btn" disabled={busy !== null} onClick={cancelPrune}>
+                Keep them
+              </button>
+            </>
+          ) : (
+            <button className="ops-job__btn" disabled={busy !== null} onClick={previewPrune}>
+              <Scissors size={12} />
+              {busy === 'prune-preview' ? 'Checking…' : 'Prune source WAVs (shows what would go first)'}
+            </button>
+          )}
           <button className="ops-job__btn" disabled={busy !== null} onClick={previewEvict}>
             <Eye size={12} />
             {busy === 'evict-preview' ? 'Checking…' : 'Preview eviction'}
@@ -224,7 +269,7 @@ function StoragePanel() {
               {busy === 'evict-run' ? 'Evicting…' : `Evict ${previewNames.length} song${previewNames.length === 1 ? '' : 's'} now`}
             </button>
           )}
-        </div>
+        </div>}
       </div>
     </section>
   )
@@ -251,7 +296,7 @@ function MaintenancePanel() {
         : await analysisApi.analyzeMissing(true)
       setNotice(`Job started (${r.job_id.slice(0, 8)}…) — track progress in the Inspector panel.`)
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Failed to start job.')
+      setNotice(errorText(e, 'Failed to start job.'))
     } finally {
       setBusy(null)
     }
@@ -315,14 +360,16 @@ export default function Operations() {
       <div className="page-base__body ops-body">
         <section className="ops-panel">
           <p className="ops-note text-muted">
-            There is no in-app track acquisition. Import a folder of your music
-            with <code>./start.sh scan &lt;folder&gt;</code>. This page covers processing
+            Songs are added from the terminal, not in the app: a folder of your music with{' '}
+            <code>./start.sh scan &lt;folder&gt;</code>, your own file with{' '}
+            <code>.venv/bin/remixmate add &lt;file&gt;</code>, a Creative-Commons track with the
+            ingest tool (<code>python -m scripts.download</code>). This page covers processing
             status, storage, and library maintenance for what is already loaded.
           </p>
         </section>
 
         <ProcessingQueuePanel />
-        {operator && <StoragePanel />}
+        <StoragePanel operator={operator} />
         {operator && <MaintenancePanel />}
       </div>
     </div>

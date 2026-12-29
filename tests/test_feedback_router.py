@@ -82,8 +82,9 @@ class TestFeedbackEventEndpoint:
     def test_context_backfilled_from_job_when_omitted(self, monkeypatch):
         fake_job = {
             "job_id": "job-1",
-            "meta": {"preset": "club", "effect": "echo_out"},
-            "result": {"transition_bars": 16, "harmonic_score": 0.82},
+            "meta": {"song_a": "A", "song_b": "B",
+                     "request": {"transition_bars": None, "transition_effect": "echo"}},
+            "result": {"transition_bars": 16, "harmonic_score": 0.82, "tempo_ratio": 0.97},
         }
         monkeypatch.setattr(
             self._feedback_mod.job_store, "get_job",
@@ -94,9 +95,8 @@ class TestFeedbackEventEndpoint:
         })
         assert r.status_code == 200
         ctx = self._fs.list_events()[0]["context"]
-        assert ctx["preset"] == "club"
-        assert ctx["transition_bars"] == 16
-        assert ctx["harmonic_score"] == 0.82
+        assert ctx == {"transition_bars": 16, "effect": "echo",
+                       "harmonic_score": 0.82, "tempo_shift_ratio": 0.97}
 
     def test_unknown_job_id_backfills_empty_context_not_error(self, monkeypatch):
         monkeypatch.setattr(self._feedback_mod.job_store, "get_job", lambda job_id: None)

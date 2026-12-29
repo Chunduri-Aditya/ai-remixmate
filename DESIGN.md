@@ -7,7 +7,7 @@ _How the web UI in `frontend/` looks today, so generated code matches it. Commit
 - A redesign starts by proposing directions and picking one before any markup changes. Until then, new UI follows the rules below.
 
 ## Theme
-- Dark only. There is no light theme, no theme switch, and no `prefers-color-scheme` rule anywhere in the frontend CSS. The page declares no `color-scheme` either: UI-36.
+- Dark only. There is no light theme, no theme switch, and no `prefers-color-scheme` rule anywhere in the frontend CSS. `:root` declares `color-scheme: dark`, so native controls match.
 - `frontend/src/styles/global.css` honours `prefers-reduced-motion`.
 
 ## Tokens

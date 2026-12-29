@@ -145,8 +145,8 @@ def mel_trajectory(audio: np.ndarray, sr: int, n_bands: int = N_BANDS) -> np.nda
 def trajectory_similarity(traj_a: np.ndarray, traj_b: np.ndarray) -> np.ndarray:
     """Per-band similarity of two aligned trajectories → vector of N_BANDS.
 
-    Frames are compared pairwise (both windows span the same musical time —
-    the engines tempo-match them), truncated to the shorter trajectory, and
+    Frames are compared pairwise (both windows span the same number of seconds,
+    each at its own song's tempo: this runs before B is stretched), truncated to the shorter trajectory, and
     the per-frame Canberra similarities are averaged per band. The result
     feeds the same learned weights / feedback loop as static profiles.
     """

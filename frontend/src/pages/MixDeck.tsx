@@ -4,7 +4,7 @@
    transition preview → full remix job.
    ============================================================ */
 import { useState, useMemo, useEffect } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Sliders,
@@ -18,15 +18,15 @@ import {
   Clock,
   Loader2,
 } from 'lucide-react'
-import { libraryApi, analysisApi, remixApi, audioApi } from '@/lib/api'
+import { libraryApi, analysisApi, remixApi, audioApi, errorText } from '@/lib/api'
 import { useAppStore } from '@/stores/appStore'
 import { usePlayerStore } from '@/stores/playerStore'
 import { WaveformDeck } from '@/components/WaveformDeck'
-import { TransitionTimeline } from '@/components/TransitionTimeline'
+import { TransitionTimeline, type TransitionCues } from '@/components/TransitionTimeline'
 import { RemixControls } from '@/components/RemixControls'
 import { type RemixOptions, REMIX_DEFAULTS } from '@/components/remixOptions'
 import { CamelotWheel } from '@/components/CamelotWheel'
-import type { SongInfo, CompatibilityResult, SimilarTrack } from '@/types'
+import type { Job, SongInfo, CompatibilityResult, SimilarTrack } from '@/types'
 import './PageBase.css'
 import './MixDeck.css'
 
@@ -267,15 +267,16 @@ function JobStatusBadge({ jobId }: { jobId: string }) {
   )
 }
 
-function RemixResultCard({ job }: { job: import('@/types').Job }) {
+function RemixResultCard({ job }: { job: Job }) {
   const [verdict, setVerdict] = useState<'up' | 'down' | 'unavailable' | null>(null)
   const r = job.result as {
     stream_url?: string
     session_id?: string
     lufs?: number
-    duration?: number
-    bpm_a?: number
-    bpm_b?: number
+    duration_sec?: number
+    quality_passed?: boolean
+    quality_notes?: string | string[]
+    warnings?: string[]
     harmonic_score?: number
     tempo_ratio?: number
     spectral_match?: { score: number; entry_bar: number; original_entry_bar: number } | null
@@ -296,11 +297,16 @@ function RemixResultCard({ job }: { job: import('@/types').Job }) {
     }
   }
 
+  const failedCheck = r.quality_passed === false
+  const notes = [r.quality_notes ?? []].flat().join('; ')
+
   return (
     <div className="md-result-card">
       <div className="md-result-card__header">
-        <CheckCircle2 size={14} className="md-result-card__icon" />
-        <span className="font-display">Mix Ready</span>
+        {failedCheck
+          ? <AlertTriangle size={14} style={{ color: 'var(--color-amber-500)' }} />
+          : <CheckCircle2 size={14} className="md-result-card__icon" />}
+        <span className="font-display">{failedCheck ? 'Mix rendered, quality check failed' : 'Mix Ready'}</span>
         {r.session_id && r.spectral_match && (
           <span className="md-result-card__feedback" title="Rate this transition — the spectral matcher learns from it">
             <button
@@ -316,17 +322,27 @@ function RemixResultCard({ job }: { job: import('@/types').Job }) {
           </span>
         )}
         {audioUrl && (
-          <a className="md-result-card__vault-link" href="/mix-vault">
+          <Link className="md-result-card__vault-link" to="/mix-vault">
             Open in Vault →
-          </a>
+          </Link>
         )}
       </div>
+      {failedCheck && (
+        <p className="text-muted" style={{ fontSize: 'var(--text-xs)' }}>
+          {notes || 'Listen before you use it.'}
+        </p>
+      )}
+      {!!r.warnings?.length && (
+        <ul className="md-result-card__warnings" aria-label="Worth knowing">
+          {r.warnings.map((text) => <li key={text}>{text}</li>)}
+        </ul>
+      )}
       <div className="md-result-card__stats">
         {r.lufs !== undefined && (
           <><span className="text-muted">LUFS</span><span className="font-mono">{r.lufs.toFixed(1)}</span></>
         )}
-        {r.duration !== undefined && (
-          <><span className="text-muted">Duration</span><span className="font-mono">{Math.floor(r.duration / 60)}:{String(Math.floor(r.duration % 60)).padStart(2, '0')}</span></>
+        {r.duration_sec !== undefined && (
+          <><span className="text-muted">Duration</span><span className="font-mono">{Math.floor(r.duration_sec / 60)}:{String(Math.floor(r.duration_sec % 60)).padStart(2, '0')}</span></>
         )}
         {r.tempo_ratio !== undefined && (
           <><span className="text-muted">Tempo ratio</span><span className="font-mono">{r.tempo_ratio.toFixed(3)}</span></>
@@ -368,6 +384,7 @@ export default function MixDeck() {
 
   const upsertJob  = useAppStore((s) => s.upsertJob)
   const remixJob   = useAppStore((s) => remixJobId ? s.jobs[remixJobId] : null)
+  const previewJob = useAppStore((s) => previewJobId ? s.jobs[previewJobId] : null)
 
   // Clear URL params after consuming them (clean up the address bar).
   useEffect(() => {
@@ -445,11 +462,14 @@ export default function MixDeck() {
   const audioUrlA  = songA ? audioApi.streamUrl(songA) : undefined
   const audioUrlB  = songB ? audioApi.streamUrl(songB) : undefined
 
-  // Cue times from transition plan (undefined if plan not available).
-  const cueStartA  = compat?.transition_plan?.exit_time_a
-  const cueEndA    = compat?.transition_plan?.entry_time_b
-  const cueStartB  = compat?.transition_plan?.entry_time_b
-  const cueEndB    = cueStartB !== undefined ? cueStartB + (songInfoB?.duration ?? 0) * 0.1 : undefined
+  // Where the engine put the transition, known once a preview or mix of these
+  // two songs is done. Song B plays at tempo_ratio, so its span is that much longer.
+  const cues = [remixJob, previewJob]
+    .map((j) => (j?.status === 'COMPLETED' ? j.result : undefined) as
+      (Partial<TransitionCues> & { song_a?: string; song_b?: string }) | undefined)
+    .find((r) => r?.song_a === songA && r?.song_b === songB
+      && r.exit_time_a !== undefined && r.entry_time_b !== undefined
+      && r.transition_sec !== undefined && r.tempo_ratio !== undefined) as TransitionCues | undefined
 
   async function checkCompat() {
     if (!canCompare) return
@@ -459,7 +479,7 @@ export default function MixDeck() {
       const res = await analysisApi.compatibility(songA, songB)
       if ('overall' in res) setCompat(res as CompatibilityResult)
     } catch (e) {
-      setCompatError(e instanceof Error ? e.message : 'Compatibility check failed')
+      setCompatError(errorText(e, 'Compatibility check failed'))
     } finally {
       setCompatLoading(false)
     }
@@ -472,14 +492,13 @@ export default function MixDeck() {
       const res = await remixApi.preview({
         song_a: songA,
         song_b: songB,
-        transition_duration: transitionBars,
         transition_bars: transitionBars,
-        preset: remixOpts.preset,
+        transition_effect: remixOpts.transition_effect,
       })
       setPreviewJobId(res.job_id)
       upsertJob({ job_id: res.job_id, status: 'PENDING', type: 'dj_remix', progress: 0, message: 'Rendering preview…', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), meta: { preview: true } })
     } catch (e) {
-      setCompatError(e instanceof Error ? e.message : 'Preview failed')
+      setCompatError(errorText(e, 'Preview failed'))
     } finally {
       setSubmitting(false)
     }
@@ -492,9 +511,7 @@ export default function MixDeck() {
       const res = await remixApi.create({
         song_a: songA,
         song_b: songB,
-        transition_duration: transitionBars,
         transition_bars: transitionBars,
-        preset: remixOpts.preset,
         transition_effect: remixOpts.transition_effect,
         bridge_beat_mode: remixOpts.bridge_beat_mode,
         bridge_beat_genre: remixOpts.bridge_beat_genre,
@@ -503,7 +520,7 @@ export default function MixDeck() {
       setRemixJobId(res.job_id)
       upsertJob({ job_id: res.job_id, status: 'PENDING', type: 'dj_remix', progress: 0, message: 'Rendering full mix…', created_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     } catch (e) {
-      setCompatError(e instanceof Error ? e.message : 'Remix failed')
+      setCompatError(errorText(e, 'Remix failed'))
     } finally {
       setSubmitting(false)
     }
@@ -531,8 +548,8 @@ export default function MixDeck() {
             songs={songNames}
             onChange={(v) => { setSongA(v); setCompat(null) }}
             audioUrl={audioUrlA}
-            cueStart={cueStartA}
-            cueEnd={cueEndA}
+            cueStart={cues?.exit_time_a}
+            cueEnd={cues && cues.exit_time_a + cues.transition_sec}
             shortcutTarget={shortcutDeck === 'A'}
             loadingSongInfo={loadingA}
           />
@@ -557,8 +574,8 @@ export default function MixDeck() {
             suggestedSongs={similarNamesForB}
             onChange={(v) => { setSongB(v); setCompat(null) }}
             audioUrl={audioUrlB}
-            cueStart={cueStartB}
-            cueEnd={cueEndB}
+            cueStart={cues?.entry_time_b}
+            cueEnd={cues && cues.entry_time_b + cues.transition_sec * cues.tempo_ratio}
             shortcutTarget={shortcutDeck === 'B'}
             loadingSongInfo={loadingB}
           />
@@ -609,7 +626,7 @@ export default function MixDeck() {
         )}
         {songA && songB && (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 'var(--space-2)' }}>
-            <CamelotWheel keyA={songInfoA?.key} keyB={songInfoB?.key} size={220} />
+            <CamelotWheel camelotA={songInfoA?.camelot} camelotB={songInfoB?.camelot} size={220} />
           </div>
         )}
         {compat && (
@@ -618,6 +635,7 @@ export default function MixDeck() {
             durationA={songInfoA?.duration}
             durationB={songInfoB?.duration}
             transitionBars={transitionBars}
+            cues={cues}
           />
         )}
 

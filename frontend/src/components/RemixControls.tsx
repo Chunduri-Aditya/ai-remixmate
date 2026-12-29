@@ -6,7 +6,6 @@ import type { RemixOptions } from './remixOptions'
 import './RemixControls.css'
 
 const BAR_OPTIONS: Array<8 | 16 | 32> = [8, 16, 32]
-const PRESETS   = ['auto', 'techno', 'house', 'hiphop', 'trap', 'dnb', 'ambient']
 // 'stepped' is a crossfade curve rather than an exit effect: it quantizes the
 // stem fade to one equal-power step per beat. It keeps the 'auto' exit effect.
 const EFFECTS   = ['auto', 'echo', 'filter', 'reverb', 'stepped', 'none']
@@ -49,18 +48,6 @@ export function RemixControls({ value, onChange }: RemixControlsProps) {
               </button>
             ))}
           </div>
-        </div>
-
-        {/* Preset */}
-        <div className="rc-field">
-          <label className="rc-label">Preset</label>
-          <select
-            className="rc-select"
-            value={value.preset}
-            onChange={(e) => onChange(patch(value, 'preset', e.target.value))}
-          >
-            {PRESETS.map((p) => <option key={p} value={p}>{label(p)}</option>)}
-          </select>
         </div>
 
         {/* Transition effect */}

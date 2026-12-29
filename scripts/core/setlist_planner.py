@@ -423,8 +423,7 @@ class SetlistPlanner:
       3. Optionally blend in Markov plausibility score to add human-feel
       4. Pick the lowest-cost next track
 
-    The greedy approach runs in O(n²) — fine for playlist sizes up to ~1000.
-    For larger libraries, a beam search fallback is available.
+    The greedy approach runs in O(n²); the API takes at most 500 tracks.
     """
 
     def __init__(self, markov_model: Optional[MarkovTransitionModel] = None) -> None:
@@ -439,6 +438,7 @@ class SetlistPlanner:
         w_bpm: float = 0.30,
         w_energy: float = 0.20,
         markov_weight: float = 0.15,
+        pair_bonus: Optional[Dict[Tuple[str, str], float]] = None,
     ) -> List[dict]:
         """
         Return an optimally ordered setlist.
@@ -452,6 +452,9 @@ class SetlistPlanner:
             w_bpm:         Weight for BPM continuity (default 0.30).
             w_energy:      Weight for energy arc adherence (default 0.20).
             markov_weight: How much to blend in Markov plausibility. 0 = pure greedy.
+                           No effect without a markov_model.
+            pair_bonus:    Cost to take off when the second track of a pair follows
+                           the first, keyed by spotify_id (or name without one).
 
         Returns:
             List of dicts, each containing the track data plus:
@@ -515,6 +518,10 @@ class SetlistPlanner:
                     markov_cost = 1.0 - markov_plausibility
                     score = (1 - markov_weight) * score + markov_weight * markov_cost
 
+                if pair_bonus:
+                    score -= pair_bonus.get(
+                        (current.spotify_id or current.name, candidate.spotify_id or candidate.name), 0.0)
+
                 if score < best_score:
                     best_score = score
                     best_track = candidate
@@ -525,13 +532,13 @@ class SetlistPlanner:
             current_position = len(ordered) - 1
             ordered.append(best_track)
             remaining.remove(best_track)
-            cumulative_cost += best_score
+            cumulative_cost += max(best_score, 0.0)
 
             # Record this step's transition
             results.append({
                 **current.to_dict(),
                 "position": current_position,
-                "arc_target_energy": round(_arc_target_energy(position, arc), 3),
+                "arc_target_energy": round(_arc_target_energy(current_position / n, arc), 3),
                 "transition_to_next": {
                     "next_track": best_track.display,
                     "next_camelot": best_track.camelot,
@@ -552,7 +559,7 @@ class SetlistPlanner:
         results.append({
             **ordered[-1].to_dict(),
             "position": n - 1,
-            "arc_target_energy": round(_arc_target_energy(1.0, arc), 3),
+            "arc_target_energy": round(_arc_target_energy((n - 1) / n, arc), 3),
             "transition_to_next": None,
             "cumulative_cost": round(cumulative_cost, 3),
         })

@@ -26,7 +26,7 @@ const GENERATIVE_OFF = { ...ALL_ON, generative: false }
 const PROCESSING = { fully_processed: [], stems_only: [], analysis_only: [], unprocessed: [], total: 0, generated_at: 0 }
 const STORAGE = {
   library_dir: '/lib', outputs_dir: '/out', total_songs: 0, total_size_gb: 0, cap_gb: 100, within_cap: true,
-  songs_with_full_wav: 0, songs_stems_only: 0, prune_on_download: false, keep_raw_after_separation: true, auto_evict_on_download: false,
+  songs_with_full_wav: 0, songs_stems_only: 0, prune_on_download: false, keep_raw_after_separation: true,
 }
 const MODELS = { device: 'cpu', mps_allocated_gb: 0, max_vram_gb: 0, models: [] }
 

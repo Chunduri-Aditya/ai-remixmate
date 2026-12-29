@@ -2,7 +2,7 @@
 scripts/core/audio_enhance.py — Pre-Demucs audio enhancement pipeline.
 
 Applies a lightweight signal-processing chain to maximise Demucs stem
-quality before separation and normalises each individual stem afterward.
+quality before separation.
 
 Enhancement chain (in order):
   1. DC-offset removal + subsonic high-pass (20 Hz Butterworth)
@@ -16,16 +16,15 @@ Enhancement chain (in order):
 All processing is CPU-only (numpy + scipy); no GPU required.
 
 Usage:
-    from scripts.core.audio_enhance import enhance_audio, EnhanceOptions, enhance_stems
+    from scripts.core.audio_enhance import enhance_audio, EnhanceOptions
     enhanced, report = enhance_audio(audio_array, sr=44100)
-    stem_dict = enhance_stems({'vocals': voc_arr, 'drums': drm_arr, ...}, sr)
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -270,13 +269,10 @@ def apply_lufs_normalize(
     return (audio * gain).astype(np.float32), gain_db
 
 
-def apply_true_peak_limiter(audio: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
-    """Brick-wall peak limiter."""
-    ceil = 10.0 ** (ceiling_db / 20.0)
-    peak = np.max(np.abs(audio))
-    if peak > ceil:
-        audio = audio * (ceil / peak)
-    return audio.astype(np.float32)
+def apply_true_peak_limiter(audio: np.ndarray, sr: int, ceiling_db: float = -1.0) -> np.ndarray:
+    """Hold the peaks at the ceiling and leave the level of everything else alone."""
+    from scripts.core.mastering import apply_limiter
+    return apply_limiter(audio, ceiling_db=ceiling_db, sr=sr).astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +352,7 @@ def enhance_audio(
 
     if opts.true_peak_ceil != 0:
         try:
-            out = apply_true_peak_limiter(out, opts.true_peak_ceil)
+            out = apply_true_peak_limiter(out, sr, opts.true_peak_ceil)
             report.stages_applied.append("true_peak_limiter")
         except Exception as e:
             log.warning("True-peak limiter failed: %s", e)
@@ -367,51 +363,3 @@ def enhance_audio(
     report.clipped       = bool(np.any(np.abs(out) >= 0.999))
 
     return out, report
-
-
-# ---------------------------------------------------------------------------
-# Per-stem normalisation after Demucs
-# ---------------------------------------------------------------------------
-
-def enhance_stems(
-    stems: Dict[str, np.ndarray],
-    sr: int,
-    stem_targets: Optional[Dict[str, float]] = None,
-) -> Dict[str, np.ndarray]:
-    """
-    Normalise each stem to its recommended LUFS target.
-
-    Default targets (per stem):
-      vocals  →  -14 LUFS  (clear, full presence)
-      drums   →  -16 LUFS  (punchy, not overpowering)
-      bass    →  -18 LUFS  (tight, leave headroom)
-      other   →  -18 LUFS  (instruments / pads)
-    """
-    defaults = {
-        "vocals": -14.0,
-        "drums":  -16.0,
-        "bass":   -18.0,
-        "other":  -18.0,
-    }
-    targets = {**defaults, **(stem_targets or {})}
-
-    enhanced: Dict[str, np.ndarray] = {}
-    for stem_name, audio in stems.items():
-        target = targets.get(stem_name, -14.0)
-        try:
-            opts = EnhanceOptions(
-                hp_filter=False,
-                lp_filter=False,
-                noise_gate=False,
-                compression=False,
-                air_eq=False,
-                lufs_target=target,
-                true_peak_ceil=-1.0,
-            )
-            out, _ = enhance_audio(audio, sr, opts)
-            enhanced[stem_name] = out
-        except Exception as e:
-            log.warning("Stem enhance failed for %s: %s", stem_name, e)
-            enhanced[stem_name] = audio
-
-    return enhanced

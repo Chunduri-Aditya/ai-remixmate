@@ -1,7 +1,7 @@
 /* ============================================================
    AI RemixMate — AI Lab
    Generative features: style transfer, inpainting, tokenization.
-   Model selector · parameter controls · job launcher · output player.
+   Parameter controls · job launcher · output player.
    ============================================================ */
 import { useState, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -18,7 +18,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react'
-import { libraryApi, aiApi, type AiModelStatus } from '@/lib/api'
+import { libraryApi, aiApi, errorText } from '@/lib/api'
 import { useAppStore } from '@/stores/appStore'
 import type { SongInfo } from '@/types'
 import './PageBase.css'
@@ -129,7 +129,6 @@ export default function AILab() {
   const [song, setSong]         = useState('')
   const [styleDescription, setStyleDescription] = useState('')
   const [songB, setSongB]       = useState('')
-  const [model, setModel]       = useState('')
   const [maskType, setMaskType]         = useState('prefix_suffix')
   const [prefixBars, setPrefixBars]     = useState('4')
   const [suffixBars, setSuffixBars]     = useState('4')
@@ -148,13 +147,6 @@ export default function AILab() {
     staleTime: 60_000,
   })
 
-  const { data: modelStatus } = useQuery<AiModelStatus>({
-    queryKey: ['ai-models'],
-    queryFn:  aiApi.models,
-    staleTime: 300_000,
-  })
-  const models = modelStatus?.models ?? []
-
   const songNames = useMemo(() => songs.map((s) => s.name).sort(), [songs])
 
   async function launch() {
@@ -163,15 +155,12 @@ export default function AILab() {
     setSubmitting(true)
     try {
       let res: { job_id: string }
-      const opts: Record<string, unknown> = {}
-      if (model) opts.model = model
       if (mode === 'style-transfer') {
         if (!styleDescription.trim()) throw new Error('Describe the target style (text prompt for MusicGen).')
-        res = await aiApi.styleTransfer(song, styleDescription, { ...opts, temperature })
+        res = await aiApi.styleTransfer(song, styleDescription, { temperature })
       } else if (mode === 'inpaint') {
         if (!songB) throw new Error('Pick an incoming track.')
         res = await aiApi.inpaint(song, songB, {
-          ...opts,
           mask_type: maskType,
           prefix_bars: parseInt(prefixBars, 10),
           suffix_bars: parseInt(suffixBars, 10),
@@ -186,7 +175,7 @@ export default function AILab() {
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Launch failed')
+      setError(errorText(e, 'Launch failed'))
     } finally {
       setSubmitting(false)
     }
@@ -273,21 +262,6 @@ export default function AILab() {
                 >
                   <option value="">— select incoming track —</option>
                   {songNames.filter((n) => n !== song).map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </div>
-            )}
-
-            {/* Model selector */}
-            {models.length > 0 && (
-              <div className="al-field">
-                <label className="al-label">Model</label>
-                <select
-                  className="al-select"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                >
-                  <option value="">— default —</option>
-                  {models.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
                 </select>
               </div>
             )}

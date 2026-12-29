@@ -33,8 +33,13 @@ from __future__ import annotations
 import contextvars
 import os
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, status
+from fastapi.responses import JSONResponse
+
+from scripts.api.cors import resolve_cors_origins
+from scripts.core.config import cfg
 
 DEFAULT_USER = "local"
 
@@ -50,6 +55,8 @@ _AUDIENCE_ENV = "SUPABASE_JWT_AUD"          # Supabase default: "authenticated"
 _ISSUER_ENV = "SUPABASE_JWT_ISS"           # optional: https://<ref>.supabase.co/auth/v1
 _COOKIE_NAME_ENV = "SUPABASE_COOKIE_NAME"   # raw-JWT session cookie for EventSource
 _COOKIE_METHODS = frozenset({"GET", "HEAD"})  # safe methods the cookie may authenticate
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _ADMIN_EMAILS_ENV = "ADMIN_EMAILS"          # comma-separated; Phase 8 admin routes
 _ADMIN_ALLOW_UNVERIFIED_ENV = "ADMIN_ALLOW_UNVERIFIED"  # "1" skips the email_verified check
 _DEFAULT_AUDIENCE = "authenticated"
@@ -211,6 +218,31 @@ def _authenticate_claims(request: Request) -> Optional[dict]:
 # Wiring — middleware sets the contextvar, dependency gates the route
 # ---------------------------------------------------------------------------
 
+def _is_foreign_write(request: Request) -> bool:
+    """True for a state changing request sent by a web page of another site.
+
+    With auth off every caller is the operator, and a POST without a body needs
+    no CORS preflight, so any page open in the operator's browser could prune
+    the library. Browsers always name the sending page in ``Origin`` on such a
+    request; curl and scripts send none and pass. Allowed: a page served from
+    this computer (any port: the Vite UI, ``/docs``), the CORS allow list, and
+    the Vite UI opened from another device: its proxy names the host it was
+    asked for in ``X-Forwarded-Host``, a header another site cannot add without
+    a CORS preflight, which this API refuses.
+    Names other than localhost do not count as this computer, whatever they
+    resolve to, so a rebound DNS name is refused too.
+    """
+    if request.method in _READ_METHODS:
+        return False
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    page = urlsplit(origin)
+    if page.hostname in _LOOPBACK_HOSTS or page.netloc == request.headers.get("x-forwarded-host"):
+        return False
+    return origin.rstrip("/") not in resolve_cors_origins(cfg.api.cors_origins)
+
+
 async def auth_context_middleware(request: Request, call_next):
     """Resolve the acting user once per request and pin it to ``current_user``
     so sync handlers and the job store see it. Never 401s here — an unauth'd
@@ -219,15 +251,21 @@ async def auth_context_middleware(request: Request, call_next):
 
     INVARIANT: an open route (one NOT behind ``require_user``) must not read
     per-user state, because with auth on an unauthenticated request reaches it
-    as ``"local"``. Today the only open routes are ``/health*`` (queries jobs
-    with ``user_id="*"``) and the root pointer (touches no data). Any new open
-    route that reads a user's mixes / crates / jobs is a cross-tenant leak.
+    as ``"local"``. Today the open routes are ``/health*`` (queries jobs with
+    ``user_id="*"``), ``/features`` (flags only), the legal router (``POST
+    /legal/dmca``, stores the report it is sent) and the root pointer (touches
+    no data). Any new open route that reads a user's mixes / crates / jobs is a cross-tenant leak.
 
     Token verification (JWKS fetch on a cold cache, signature check) is blocking
     I/O, so it runs in a worker thread; the contextvar is then set back here in
     the request task where downstream handlers can copy it.
     """
     if not auth_enabled():
+        if _is_foreign_write(request):
+            return JSONResponse(
+                {"detail": "cross site request refused"},
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
         current_user.set(DEFAULT_USER)
         request.state.auth_uid = DEFAULT_USER
         return await call_next(request)

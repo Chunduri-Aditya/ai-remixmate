@@ -125,12 +125,8 @@ and unit flag tests), not only the tests each commit added.
   `react-router-dom` 7 major.
 - **Torch upgrade.** `requirements.txt` pins `torch==2.7.1` and `torchaudio==2.7.1`,
   coupled to Demucs.
-- **Tier 3 engine items.** Not started: transition effects on the stem blend path,
-  preview using the full render's window and stems, chain entry never before the
-  previous exit, stem similarity on the transition windows, bridge intensity applied
-  once, and a fade on a truncated last song in chain renders (the two song path fades
-  a truncated song B at `scripts/api/task_modules/remix.py:436`; the chain loader at
-  `:566` applies no fade).
+- **Tier 3 engine items.** Not started: stem similarity on the transition windows, and
+  bridge intensity applied once.
 - **Licence file.** `LICENSE` is MIT in a private repo meant for sale; a proprietary
   notice is undecided.
 - The v1 catalog fills from ccMixter and Internet Archive only. FMA and Musopen are

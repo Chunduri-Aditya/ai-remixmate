@@ -39,7 +39,7 @@ from typing import Any, AsyncIterator
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
-from scripts.api.auth import DEFAULT_USER, get_user_id
+from scripts.api.auth import DEFAULT_USER, auth_enabled, get_user_id
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +51,9 @@ router = APIRouter(prefix="/events", tags=["Events"])
 closing = asyncio.Event()
 
 _PING_SEC = 25.0    # idle time before a keep-alive comment
+
+# Jobs that change what the library shows about a song.
+_LIBRARY_JOB_TYPES = {"analyze", "separate"}
 
 # Machine profile from detect(), filled once at startup off the event loop.
 _machine_profile: dict | None = None
@@ -126,7 +129,9 @@ class SSEBroadcaster:
                     self._put_or_drop(q, payload)
 
     async def send_heartbeat(self) -> None:
-        """One heartbeat tick: each client gets its own user's active job count and the client count."""
+        """One heartbeat tick: each client gets its own user's active job count,
+        the client count and the uptime. With auth off it also carries the
+        machine profile; its host name is not for the users of a hosted box."""
         # Import here to avoid circular imports at module load time
         from scripts.api.jobs import _job_user, list_jobs  # type: ignore[import]
 
@@ -136,12 +141,17 @@ class SSEBroadcaster:
                 uid = _job_user(j)
                 active[uid] = active.get(uid, 0) + 1
 
+        common: dict[str, Any] = {"uptime_seconds": self.uptime_seconds}
+        if _machine_profile and not auth_enabled():
+            common["machine_profile"] = _machine_profile
+
         async with self._lock:
             clients = len(self._queues)
             for q, uid in list(self._queues.items()):
                 self._put_or_drop(q, _frame("heartbeat", {
                     "active_jobs": active.get(uid, 0),
                     "clients":     clients,
+                    **common,
                 }))
 
     @property
@@ -214,21 +224,15 @@ def stop_heartbeat() -> None:
 # ---------------------------------------------------------------------------
 
 async def emit_job_event(event_type: str, job_dict: dict) -> None:
-    """Push a job lifecycle event to all SSE clients."""
+    """Push a job event to its owner, and tell every client when it changed the shared library."""
     await broadcaster.broadcast(event_type, job_dict)
+    if event_type == "job_completed" and job_dict.get("type") in _LIBRARY_JOB_TYPES:
+        await emit_library_changed()
 
 
 async def emit_library_changed() -> None:
-    """Notify clients that the library has been modified."""
-    await broadcaster.broadcast("library_changed", {"ts": datetime.now(timezone.utc).isoformat()})
-
-
-async def emit_system_status(status: str, message: str | None = None) -> None:
-    """Push a system status change (ok / degraded / down)."""
-    data: dict[str, Any] = {"status": status}
-    if message:
-        data["message"] = message
-    await broadcaster.broadcast("system_status", data)
+    """Tell every client that songs were analyzed, split or deleted."""
+    await broadcaster.broadcast("library_changed", {})
 
 
 # ---------------------------------------------------------------------------

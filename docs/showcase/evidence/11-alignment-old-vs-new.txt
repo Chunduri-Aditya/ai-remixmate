@@ -1,0 +1,57 @@
+Where the bars of song B land, before and after the fix of commit 364b911. 2026-12-27.
+Both runs use the same test, tests/test_beat_alignment.py of this branch. Its songs are silent
+except for one click at the start of each bar, and each song has its own silence before bar 0,
+so the right answer is known. The test allows 15 ms. At 120 beats per minute a beat is 500 ms
+and a bar 2000 ms. The six numbers are the six bars after the overlap, where song B plays alone.
+
+"Before" is scripts/core as it was at commit b8ad8c1, with today's test copied next to it.
+
+=== Before: commit b8ad8c1 ===
+
+$ .venv/bin/python -m pytest -q tests/test_beat_alignment.py
+E       AssertionError: render: B is off A's bars by [850. 850. 850. 850. 850. 850.] ms
+E       AssertionError: render: B is off A's bars by [915.8 912.2 910.6 909.5 906.3 911.1] ms
+E       AssertionError: render: B is off A's bars by [-162.3 -187.  -211.7 -236.4 -261.1 -285.8] ms
+E       AssertionError: render: B is off A's bars by [ 18.3  48.7  79.2 109.6 140.1 170.6] ms
+E       AssertionError: stems: B is off A's bars by [850. 850. 850. 850. 850. 850.] ms
+E       AssertionError: stems: B is off A's bars by [915.8 912.2 910.6 909.5 906.3 911.1] ms
+E       AssertionError: stems: B is off A's bars by [-162.3 -187.  -211.7 -236.4 -261.1 -285.8] ms
+E       AssertionError: stems: B is off A's bars by [ 18.3  48.7  79.2 109.6 140.1 170.6] ms
+E       AssertionError: chain: B is off A's bars by [850. 850. 850. 850. 850. 850.] ms
+E       AssertionError: chain: B is off A's bars by [915.8 912.2 910.6 909.5 906.3 911.1] ms
+E       AssertionError: chain: B is off A's bars by [-162.3 -187.  -211.7 -236.4 -261.1 -285.8] ms
+E       AssertionError: chain: B is off A's bars by [ 18.3  48.7  79.2 109.6 140.1 170.6] ms
+E           AssertionError: bar 10: 350.5 ms off
+13 failed, 3 passed in 6.65s
+
+$ .venv/bin/python bar_error.py
+same tempo, no lead in                     worst    0.0 ms   bar by bar [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+same tempo, different lead ins             worst  850.0 ms   bar by bar [850.0, 850.0, 850.0, 850.0, 850.0, 850.0]
+5 percent faster, different lead ins       worst  915.8 ms   bar by bar [915.8, 912.2, 910.6, 909.5, 906.3, 911.1]
+1.2 percent faster, different lead ins     worst  285.8 ms   bar by bar [-162.3, -187.0, -211.7, -236.4, -261.1, -285.8]
+1.5 percent slower, different lead ins     worst  170.6 ms   bar by bar [18.3, 48.7, 79.2, 109.6, 140.1, 170.6]
+
+=== Now: commit 8484011 ===
+
+$ .venv/bin/python -m pytest -q tests/test_beat_alignment.py
+16 passed in 11.29s
+
+$ .venv/bin/python bar_error.py
+same tempo, no lead in                     worst    0.0 ms   bar by bar [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+same tempo, different lead ins             worst    0.0 ms   bar by bar [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+5 percent faster, different lead ins       worst   10.6 ms   bar by bar [6.1, 3.6, 1.2, 10.6, 8.2, 6.2]
+1.2 percent faster, different lead ins     worst   10.4 ms   bar by bar [6.2, 4.7, 3.2, 1.8, 0.3, 10.4]
+1.5 percent slower, different lead ins     worst   11.3 ms   bar by bar [8.5, 4.1, 11.3, 7.4, 3.0, 10.2]
+
+bar_error.py, which prints the numbers behind the test with the functions of the test itself:
+
+    # How far song B's bars are from song A's bars, for the cases of tests/test_beat_alignment.py
+    import numpy as np
+    from scripts.core.dj_engine import DJEngine
+    from tests.test_beat_alignment import BPM_A, CASES, SR, _bar_clicks, _errors_ms, _plan
+    for case in CASES:
+        bpm_b, lead_a, lead_b = case.values
+        a, b = _bar_clicks(BPM_A, lead_a, 32), _bar_clicks(bpm_b, lead_b, 60)
+        plan = _plan(bpm_b, lead_a, lead_b, exit_bar=16, entry_bar=24, bars=16)
+        err = _errors_ms(DJEngine(sr=SR).render(a, b, plan, transition_effect="none"), plan)
+        print(f"{case.id:<42} worst {np.abs(err).max():6.1f} ms   bar by bar {np.round(err, 1).tolist()}")

@@ -77,26 +77,31 @@ Moving **+1 clockwise = one perfect fifth (7 semitones)**. Adjacent keys share 6
 | 11B | A |
 | 12B | E |
 
-### The Seven Camelot Moves (Scored)
+### The Camelot Moves (Scored)
 
 | Move | Rule | Score | Description |
 |---|---|---|---|
 | **Same key** | `num_b == num_a`, `let_b == let_a` | 1.00 | Identical notes — zero harmonic change |
 | **Adjacent** | `dist == 1`, same letter | 0.90 | One note changes — very safe, subtle lift/drop |
-| **Parallel mode** | `num_b == num_a`, `let_b != let_a` | 0.85 | Same root, different mode — emotional shift without clash |
+| **Relative key** | `num_b == num_a`, `let_b != let_a` | 0.85 | The same seven notes around another home note (A minor and C major): the mood shifts without a clash. The code calls this move `parallel_mode` |
 | **+7 energy boost** | `(num_a + 7) % 12 == num_b`, same letter | 0.80 | 1-semitone upward pitch shift — euphoric "key change" effect. Use sparingly (every 20–30 min), quick transitions only. Armin Van Buuren's signature move; mathematically equivalent to his "−5 move" |
+| **Diagonal** | `dist == 1`, other letter | 0.75 | One note changes and the mood flips between major and minor (8A → 9B) |
 | **Double step** | `dist == 2` | 0.65 | Slight tension — acceptable but use shorter overlap |
 | **Distant** | `dist 3–5` | 0.30–0.50 | Significant harmonic clash — effects-only transitions, or echo-out reset |
 | **Clash** | `dist ≥ 6` | 0.05 | Maximum dissonance — avoid except for deliberate dramatic breaks |
 
 **Why clashing keys physically hurt:** When two notes from incompatible keys play simultaneously, their overtone series produce beating frequencies (amplitude fluctuations in the 10–50 Hz range) perceived as roughness. The cochlea groups nearby frequencies into critical bands (~1/3 octave wide). Two partials within the same critical band at ~25% of that bandwidth produce maximum roughness. Compatible keys share most notes, so their overtones coincide at identical frequencies rather than beating.
 
+**In this code** two scores exist. `scripts/core/music_intelligence.py::_camelot_move_analysis` is the table above and ranks songs. `scripts/core/key_detection.py::key_consonance` decides how a mix is built: 1 minus a fifth per step on the wheel, 0 from five steps on. Below 0.35 (four or more steps apart) the overlap is cut to 8 bars.
+
 ### Key Detection Pipeline
 
 1. Compute CQT chromagram (log-frequency resolution matching musical pitch — preferred over STFT chroma for key detection)
 2. Average across time → 12-dimensional pitch class distribution
 3. Correlate against Krumhansl-Schmuckler profiles via Pearson correlation for all 24 key shifts
-4. Select key with highest correlation; confidence = normalized correlation value
+4. Select key with highest correlation
+
+**In this code** (`scripts/core/key_detection.py::detect_key`) the drums are filtered out first, and the default profile `auto` picks one of two profiles made for electronic music; `ks` selects the profile below. Confidence is `(correlation + 1) / 2`, so any key it finds scores at least 0.5: read 0.8 as fair, not as 80 percent sure.
 
 **K-S Major profile:** `[6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]`
 **K-S Minor profile:** `[6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]`
@@ -155,6 +160,8 @@ DJ-friendly tracks have 16–32 bar intros and outros designed for mixing. Music
 ### Time-Stretching Limits
 
 Phase vocoder time-stretching introduces artifacts that become musically unacceptable beyond ±3–5 BPM of original tempo. Beyond this, use "repitch" mode (changes pitch proportionally to tempo, transparent but key-shifted) or BPM creep across multiple tracks.
+
+**In this code** there is no such limit. Song B is stretched to Song A's tempo at any distance; the engine only clamps the rate to 0.5 to 2.0 and shortens the default overlap to 8 bars when the tempos differ by more than 8 percent.
 
 ---
 
@@ -350,6 +357,8 @@ Where:
    - score < 0.4 → 4-8 bars (quick cut, minimize harmonic exposure)
 ```
 
+**In this code** steps 1 to 6 are `_camelot_move_analysis`. Step 7 is theory: `scripts/core/dj_analysis.py::plan_transition` takes the length the request asks for, or 16 bars, rounds it up to a multiple of 8 and cuts it to 8 when the keys clash. The shortest overlap is 8 bars.
+
 ### Bass Swap Timing
 ```
 For transition_bars T:
@@ -358,6 +367,8 @@ For transition_bars T:
   - The swap happens in one moment at bar T*0.75 (hard swap)
   - For soft swap (deep house): linear ramp from bars T/3 to 2T/3
 ```
+
+**In this code** the swap is hard and sits at the midpoint, bar T/2. With stems, A's bass stem fades to silence over the 100 ms before that bar and B's comes in over the 100 ms after it. Without stems, A loses everything below 150 Hz from that bar on and B enters there with its bass.
 
 ### Energy Level Interpretation
 Mixed In Key's Energy Level 1–10 scale (not a volume metric):

@@ -1,0 +1,70 @@
+Your own songs, run on 2026-12-27 at commit 359a3b3. The two songs are copies of the demo's sample songs, both called
+song.wav, in two folders. notes.wav is a text file with a wrong name, silent.wav has no sound, short.wav is 3 seconds long.
+The demo wrote to a temp folder (--out), the add and recommend commands to an empty temp library. Warnings of the Python
+packages are left out.
+
+$ ./scripts/demo.sh x/song.wav y/song.wav
+
+What the engine heard
+  song.wav                      120.0 beats per minute, A minor (8A on the DJ key wheel)
+  song.wav                      126.1 beats per minute, B minor (10A on the DJ key wheel)
+
+The plan it made
+  Overlap      1:20 to 1:36 (8 bars, 16 s)
+  Whole songs are blended: there are no separate instrument tracks for them
+  Tempo        song B plays at 95.2 percent of its speed
+  Key          left as it is
+
+Mix: out/mix.wav (2:25, made in 61 s)
+exit code 0
+
+$ ./scripts/demo.sh notes.wav y/song.wav
+notes.wav could not be read as an audio file
+exit code 2
+
+$ ./scripts/demo.sh x/song.wav silent.wav
+silent.wav is silent, there is nothing to mix
+exit code 2
+
+$ ./scripts/demo.sh x/song.wav short.wav
+Could not mix these songs: short.wav is too short: it has 1 bar and the overlap needs 8
+
+exit code 2
+
+$ ./scripts/demo.sh --bars 3 x/song.wav y/song.wav
+usage: demo.py [-h] [--bars BARS] [--split] [--out OUT] [songs ...]
+demo.py: error: --bars must be a multiple of 8 from 8 to 64, not 3
+exit code 2
+
+$ .venv/bin/remixmate add x/song.wav --name "First Band - First Song"
+Adding x/song.wav.
+'First Band - First Song' is in the library and ready to mix.
+Its licence is stored as unknown: check your rights before you share a mix made from it.
+exit code 0
+
+$ .venv/bin/remixmate add y/song.wav --name "Second Band - Second Song"
+Adding y/song.wav.
+'Second Band - Second Song' is in the library and ready to mix.
+Its licence is stored as unknown: check your rights before you share a mix made from it.
+exit code 0
+
+$ .venv/bin/remixmate add y/song.wav --name "Second Band - Second Song"
+Adding y/song.wav.
+❌ Error: 'Second Band - Second Song' is already in the library, give another name with --name
+exit code 1
+
+$ .venv/bin/remixmate add notes.wav
+Adding notes.wav.
+❌ Error: notes.wav could not be read as an audio file
+exit code 1
+
+$ .venv/bin/remixmate recommend --base "First Band - First Song"
+🎵 Songs that go with 'First Band - First Song', best first:
+ 1. Second Band - Second Song                score 0.73 | 126.1 BPM | key 10A
+exit code 0
+
+$ .venv/bin/remixmate recommend --base "Nobody"
+❌ 'Nobody' is not in the library
+   Add it with: remixmate add path/to/song.mp3 --name 'Nobody'
+exit code 1
+

@@ -45,7 +45,7 @@ const CRATES = [
 const PROCESSING = { fully_processed: [], stems_only: [], analysis_only: ['Song Without Stems'], unprocessed: [], total: 1, generated_at: 0 }
 const STORAGE = {
   library_dir: '/lib', outputs_dir: '/out', total_songs: 1, total_size_gb: 0.2, cap_gb: 100, within_cap: true,
-  songs_with_full_wav: 1, songs_stems_only: 0, prune_on_download: false, keep_raw_after_separation: true, auto_evict_on_download: false,
+  songs_with_full_wav: 1, songs_stems_only: 0, prune_on_download: false, keep_raw_after_separation: true,
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -61,6 +61,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 interface Seen { method: string; path: string; body?: unknown }
 let requests: Seen[] = []
+let inCrate: string[] = []   // what GET /crates/{id}/songs answers
 
 function installFetch() {
   requests = []
@@ -77,7 +78,9 @@ function installFetch() {
     if (/^\/library\/storage(\?|$)/.test(path)) return jsonResponse(STORAGE)
     if (/^\/favorites(\?|$)/.test(path)) return jsonResponse({ songs: [], count: 0 })
     if (/^\/crates(\?|$)/.test(path)) return jsonResponse({ crates: CRATES })
-    if (/^\/crates\/[^/]+\/songs$/.test(path)) return jsonResponse(method === 'GET' ? [] : {})
+    if (/^\/crates\/[^/]+\/songs$/.test(path)) return jsonResponse(
+      method === 'GET' ? { crate_id: 'x', songs: inCrate, count: inCrate.length } : {},
+    )
     return jsonResponse([])
   })
 }
@@ -95,6 +98,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  inCrate = []
 })
 
 describe('LibraryAtlas crates', () => {
@@ -119,5 +123,21 @@ describe('LibraryAtlas crates', () => {
 
     const keyWarnings = errorSpy.mock.calls.filter((args) => String(args[0]).includes('unique "key" prop'))
     expect(keyWarnings, 'React warned about a missing list key in CratesSection').toEqual([])
+  })
+
+  // UI-02: the answer is an object, not a list, so no box was ever ticked.
+  it('ticks the crate a song is in and removes the song on the next click', async () => {
+    inCrate = ['Song Without Stems']
+    installFetch()
+    mount()
+    fireEvent.click(await screen.findByText('Song Without Stems'))
+
+    const toggle = await screen.findByRole('checkbox', { name: /Browser check crate/ })
+    await waitFor(() => expect(toggle).toBeChecked())
+    fireEvent.click(toggle)
+    await waitFor(() => expect(requests.some((r) => r.method === 'DELETE')).toBe(true))
+    expect(requests.find((r) => r.method === 'DELETE')!.path)
+      .toBe(`/crates/${CRATES[0].crate_id}/songs/Song%20Without%20Stems`)
+    expect(requests.some((r) => r.method === 'POST')).toBe(false)
   })
 })

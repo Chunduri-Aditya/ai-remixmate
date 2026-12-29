@@ -6,7 +6,7 @@ task_rebuild_index   — rebuild RAG music index
 task_initialize_library — one-shot pipeline (stem split → compress → index)
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from scripts.api.jobs import update_job
 from scripts.core.audit import log_audit
@@ -43,14 +43,15 @@ def task_analyze(
         # Structure analysis needs at least one bar (4 beats); with fewer it
         # fails deep inside with an opaque error. Confirm beatlessness on the
         # failure path only, so a successful analysis never pays for it.
-        from scripts.core.analysis_pipeline import _load_song_audio
+        from scripts.core.audio_source import load_source_audio
         from scripts.core.beat_tracker import get_configured_tracker
 
-        sr = 44100
-        audio = _load_song_audio(song, sr=sr, duration=120.0)
+        audio, sr = load_source_audio(song, sr=44100, duration=120.0)
         if len(get_configured_tracker().track(audio, sr).beat_times) < 4:
             raise ValueError(f"no beats detected in {song!r}") from exc
         raise
+    if result.get("save_error"):
+        raise RuntimeError(f"analysis of {song!r} was not saved: {result['save_error']}")
 
     log_audit("analyze_complete", resource=song, job_id=job_id,
               metadata={"genre": result.get("genre"), "bpm": result.get("bpm"),
@@ -98,8 +99,9 @@ def task_analyze_missing(job_id: str, key_profile: str = "auto", force: bool = F
                        message=f"[{_i + 1}/{total}] {_name[:40]} — {msg}")
 
         try:
-            run_song_analysis(name, key_profile=key_profile, progress_cb=_cb)
-            _index_upsert(name)
+            result = run_song_analysis(name, key_profile=key_profile, progress_cb=_cb)
+            if result.get("save_error"):
+                raise RuntimeError(f"not saved: {result['save_error']}")
             done += 1
         except Exception as exc:
             failed.append({"song": name, "error": str(exc)})
@@ -188,7 +190,7 @@ def task_rebuild_index(job_id: str) -> Dict[str, Any]:
 def task_initialize_library(
     job_id: str,
     enhance: bool = True,
-    model: str = "htdemucs",
+    model: Optional[str] = None,   # None = separation.model from the config
     delete_wav: bool = True,
     run_compress: bool = True,
     run_index: bool = True,

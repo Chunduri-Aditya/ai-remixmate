@@ -25,6 +25,7 @@ vi.mock('wavesurfer.js', () => ({
 
 vi.mock('@/lib/api', () => ({
   EVENTS_URL: '/events/stream',
+  ApiError: class ApiError extends Error { status = 0 },
   normalizeJob: (raw: Record<string, unknown>) => raw,
   healthApi: {
     live: async () => ({ status: 'ok' }),
@@ -37,6 +38,7 @@ vi.mock('@/lib/api', () => ({
   },
   libraryApi: {
     list: async () => [],
+    count: async () => 0,
     get: async () => ({
       name: 'Mock Track',
       path: '/mock.wav',
@@ -55,7 +57,7 @@ vi.mock('@/lib/api', () => ({
     status: async () => ({
       library_dir: '', outputs_dir: '', total_songs: 0, total_size_gb: 0, cap_gb: 50,
       within_cap: true, songs_with_full_wav: 0, songs_stems_only: 0,
-      prune_on_download: true, keep_raw_after_separation: false, auto_evict_on_download: true,
+      prune_on_download: true, keep_raw_after_separation: false,
     }),
     prune: async () => ({ pruned: [], freed_mb: 0 }),
     evict: async () => ({ evicted: [], dry_run: true, size_before_gb: 0, size_after_gb: 0 }),

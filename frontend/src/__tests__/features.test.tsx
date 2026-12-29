@@ -73,7 +73,7 @@ const SONGS: SongInfo[] = [
 const PROCESSING = { fully_processed: ['Song With Stems'], stems_only: [], analysis_only: ['Song Without Stems'], unprocessed: [], total: 2, generated_at: 0 }
 const STORAGE = {
   library_dir: '/lib', outputs_dir: '/out', total_songs: 2, total_size_gb: 1.2, cap_gb: 100, within_cap: true,
-  songs_with_full_wav: 1, songs_stems_only: 1, prune_on_download: false, keep_raw_after_separation: true, auto_evict_on_download: false,
+  songs_with_full_wav: 1, songs_stems_only: 1, prune_on_download: false, keep_raw_after_separation: true,
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -187,7 +187,7 @@ describe('LeftRail', () => {
 // ---------------------------------------------------------------------------
 
 function ShortcutHarness() {
-  useKeyboardShortcuts(() => {}, () => {})
+  useKeyboardShortcuts(false, () => {})
   const loc = useLocation()
   return <div data-testid="path">{loc.pathname}</div>
 }
@@ -215,16 +215,19 @@ describe('useKeyboardShortcuts', () => {
     expect(screen.getByTestId('path').textContent).toBe('/ai-lab')
   })
 
-  it('ignores Cmd/Ctrl+6 when generative is off, while Cmd/Ctrl+2 still navigates', async () => {
+  // UI-24: the numbers follow the rail, which has no AI Lab entry while it is off.
+  it('Cmd/Ctrl+6 opens the sixth rail entry, Mix Vault, when generative is off', async () => {
     installFetch(ALL_OFF)
     const { qc } = mount(<ShortcutHarness />)
     await waitForFeatures(qc)
     fireEvent.keyDown(window, { key: '6', metaKey: true })
-    expect(screen.getByTestId('path').textContent).toBe('/mission-control')
-    fireEvent.keyDown(window, { key: '6', ctrlKey: true })
-    expect(screen.getByTestId('path').textContent).toBe('/mission-control')
+    expect(screen.getByTestId('path').textContent).toBe('/mix-vault')
     fireEvent.keyDown(window, { key: '2', metaKey: true })
     expect(screen.getByTestId('path').textContent).toBe('/library-atlas')
+    fireEvent.keyDown(window, { key: '6', ctrlKey: true })
+    expect(screen.getByTestId('path').textContent).toBe('/mix-vault')
+    fireEvent.keyDown(window, { key: '8', metaKey: true })   // there is no eighth entry
+    expect(screen.getByTestId('path').textContent).toBe('/mix-vault')
   })
 
   it('navigates to /ai-lab on Cmd/Ctrl+6 when generative is on', async () => {

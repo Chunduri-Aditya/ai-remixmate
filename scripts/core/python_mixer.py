@@ -341,9 +341,8 @@ class PythonMixer:
                 audio_int16 = (mix_result.mixed_audio * 32767).astype(np.int16)
                 sf.write(str(output_path), audio_int16, mix_result.sample_rate, subtype='PCM_16')
             elif self.bit_depth == 24:
-                # 24-bit is typically stored as 32-bit with 24-bit data
-                audio_int32 = (mix_result.mixed_audio * 8388607).astype(np.int32)
-                sf.write(str(output_path), audio_int32, mix_result.sample_rate, subtype='PCM_24')
+                # soundfile scales floats itself; of an int32 it keeps the upper 24 bits
+                sf.write(str(output_path), mix_result.mixed_audio, mix_result.sample_rate, subtype='PCM_24')
             else:
                 # 32-bit float
                 sf.write(str(output_path), mix_result.mixed_audio, mix_result.sample_rate, subtype='FLOAT')

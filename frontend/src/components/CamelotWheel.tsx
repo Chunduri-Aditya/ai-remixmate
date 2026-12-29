@@ -3,22 +3,7 @@
    Self-contained, no CSS file — all styles inline.
    ============================================================ */
 
-import { normalizeKey } from './camelotKey'
-
-const CAMELOT: Record<string, { pos: number; type: 'A' | 'B' }> = {
-  'Am':  { pos: 1,  type: 'A' }, 'C':   { pos: 1,  type: 'B' },
-  'Em':  { pos: 2,  type: 'A' }, 'G':   { pos: 2,  type: 'B' },
-  'Bm':  { pos: 3,  type: 'A' }, 'D':   { pos: 3,  type: 'B' },
-  'F#m': { pos: 4,  type: 'A' }, 'A':   { pos: 4,  type: 'B' },
-  'C#m': { pos: 5,  type: 'A' }, 'E':   { pos: 5,  type: 'B' },
-  'G#m': { pos: 6,  type: 'A' }, 'B':   { pos: 6,  type: 'B' },
-  'Ebm': { pos: 7,  type: 'A' }, 'F#':  { pos: 7,  type: 'B' },
-  'Bbm': { pos: 8,  type: 'A' }, 'Db':  { pos: 8,  type: 'B' },
-  'Fm':  { pos: 9,  type: 'A' }, 'Ab':  { pos: 9,  type: 'B' },
-  'Cm':  { pos: 10, type: 'A' }, 'Eb':  { pos: 10, type: 'B' },
-  'Gm':  { pos: 11, type: 'A' }, 'Bb':  { pos: 11, type: 'B' },
-  'Dm':  { pos: 12, type: 'A' }, 'F':   { pos: 12, type: 'B' },
-}
+import { parseCamelot } from './camelotKey'
 
 function toRad(deg: number) { return (deg * Math.PI) / 180 }
 
@@ -48,12 +33,13 @@ function arcPath(
 }
 
 export interface CamelotWheelProps {
-  keyA?: string  // e.g. "C major"
-  keyB?: string  // e.g. "A minor"
+  /** Camelot code as the API returns it, e.g. "8B" for C major. */
+  camelotA?: string
+  camelotB?: string
   size?: number  // default 260
 }
 
-export function CamelotWheel({ keyA, keyB, size = 260 }: CamelotWheelProps) {
+export function CamelotWheel({ camelotA, camelotB, size = 260 }: CamelotWheelProps) {
   // Fixed 260×260 coordinate space — SVG viewBox handles scaling.
   const cx = 130, cy = 130
   const RMajorOuter = 120  // outer ring (B / major) — outer edge
@@ -61,8 +47,8 @@ export function CamelotWheel({ keyA, keyB, size = 260 }: CamelotWheelProps) {
   const RMinorOuter = 85   // inner ring (A / minor) — outer edge
   const RMinorInner = 55   // inner ring (A / minor) — inner edge
 
-  const infoA = CAMELOT[normalizeKey(keyA) ?? '']
-  const infoB = CAMELOT[normalizeKey(keyB) ?? '']
+  const infoA = parseCamelot(camelotA)
+  const infoB = parseCamelot(camelotB)
 
   function isActive(pos: number, type: 'A' | 'B'): boolean {
     return (infoA?.pos === pos && infoA?.type === type) ||

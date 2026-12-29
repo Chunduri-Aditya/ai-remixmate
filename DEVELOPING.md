@@ -33,7 +33,8 @@ docker compose up        # API only, published on 127.0.0.1:8000
 ```
 
 Ports: `REMIXMATE_API_PORT` (default 8000) and `REMIXMATE_UI_PORT` (default 5173); use them for `stop` too.
-The API binds 127.0.0.1 unless `--host ADDR` says otherwise. The old `ui` and `both` modes exit
+The API binds 127.0.0.1 unless `--host ADDR` says otherwise. The UI on 5173 answers the whole local
+network without a sign in and proxies to the API (`SECURITY.md`). The old `ui` and `both` modes exit
 with status 2.
 
 - React UI: http://localhost:5173 · API docs: http://127.0.0.1:8000/docs · SSE:
@@ -76,9 +77,9 @@ pre-commit run --all-files
 ```bash
 npm run dev           # vite dev server
 npm run build         # tsc && vite build
-npm run lint          # eslint, --max-warnings 0
+npm run lint          # eslint on src only; CI runs: npx eslint . --max-warnings 0
 npm run typecheck     # tsc --noEmit
-npm test              # vitest
+npm test              # vitest in watch mode, never exits; one run: npx vitest run
 ```
 
 ## Key design decisions
@@ -88,17 +89,19 @@ chain and preview tasks. `config.yaml` sets `current`; the dataclass default in
 `scripts/core/config.py` is still `classic`, so a config that omits the key renders classic.
 `classic` is `scripts/core/classic_engine/`, a frozen vendored copy of the
 AI_REMIXMATE_BEST_MIXING_ALGO snapshot with its own analysis, planner, renderer and mastering
-(`CLASSIC_DJ_TARGET_LUFS = -8.0`), kept faithful to the reference renders, so never fold current
-engine fixes into it. `current` is the live `dj_engine.py` path described below and masters to
+(`CLASSIC_DJ_TARGET_LUFS = -8.0`). It is kept for comparison, so never fold current
+engine fixes into it. Four later commits touched it all the same: 9e93c05 (a docstring), 530ba73 and
+e7a053b (lint edits), and e251f22, which corrected the direction of the tempo match, so it no longer
+reproduces the reference renders byte for byte. `current` is the live `dj_engine.py` path described below and masters to
 `audio.target_lufs` (-14.0 in `config.yaml`), so its mixes are quieter than classic ones. Only
 `scripts/api/task_modules/remix.py::_resolve_engine()` consumes the flag; analysis endpoints,
 setlist planning and library metadata always use the current modules. Job results carry an
 `engine` field naming the path that rendered them.
 
-**Beat grid lock.** `dj_engine.py` computes bar grid phases at cue points and applies a sample
-level correction clamped to half a bar either way. The entry sample index compensates for the
-stretch ratio: `entry_sample_b = int(plan.entry_time_b * sr / safe_ratio)`, then
-`_clamp_entry_sample()`.
+**Beat grid lock.** Both cue points are bar starts from the beat tracker, and B is stretched to
+A's tempo, so `dj_engine.py` starts B's window exactly on B's own bar start. The entry sample index
+divides by the rate that was really applied (`_effective_ratio()`), and `_clamp_entry_sample()`
+backs a too late entry up by whole bars. `tests/test_beat_alignment.py` guards it.
 
 **Stem aware crossfade.** When Demucs stems exist, each stem fades on its own envelope. `bass`
 gets a dedicated swap ramp (`_stem_bass_ramp()`, a true stem level cosine taper mute at the swap
@@ -123,16 +126,20 @@ exactly (0.0, 1.0), which the `_seam_blend()` handoff assumes. Three things to k
 **bypasses loop extension** (a staircase on tiled loop audio is not "fade Song A down"), it does
 **not** touch bass (`_stem_bass_ramp()` still owns the low end), and it only applies on the stem
 path; `render()` and `render_chain()` treat `"stepped"` as `"auto"` for the exit effect so a stem
-less song does not silently lose its echo or filter. `steps=None` is the default everywhere else
+less song does not silently lose its echo or filter. On the stem path only `echo`, `filter` and
+`reverb` add an exit effect; `auto` and `stepped` add none. `steps=None` is the default everywhere else
 and leaves the similarity bands unchanged. Guarded by `tests/test_stepped_crossfade.py`.
 
-**Dynamic EQ.** A low shelf filter pulls Song A's bass down as Song B's rises, preventing bass
-clash from simultaneous dual track playback.
+**Three band fade and bass swap.** Without stems, `DJEngine._transition_window()` renders the
+overlap for both the two song mix and the chain. A plays alone for the first half. From the
+midpoint a high pass at `dj.bass_crossover_hz` takes A's bass out, and over the second half A
+leaves and B arrives in three bands (`_apply_dynamic_eq_fade()`: A's highs go first, B's lows come
+first), so two basslines never play together.
 
 **Masking aware multiband EQ.** `spectral_mixing.py` (Hafezi and Reiss 2015 offline variant)
 ducks a track's mid and high bands where they mask content the other track needs,
 bidirectionally, during stem transitions. Gated by `dj.masking_eq_enabled` (the A/B kill switch);
-the bass band is always protected so `_stem_bass_ramp()` and the low shelf stay the sole
+the bass band is always protected so `_stem_bass_ramp()` stays the sole
 authority over low end. Gain curves taper to 0 dB at window edges so the processed window splices
 transparently.
 
@@ -154,11 +161,13 @@ from A's outro profile to B's profile (cosine target ramp, per band gains capped
 only: previews are the bare overlap segment and chains do not expose window positions. Gated by
 `dj.spectral_sync`.
 
-**Harmonic compatibility.** Two independent systems exist and serve different purposes: the
-Camelot wheel plus `camelot_modulation()` classification (named modulation types, each with a
-psychoacoustic cost) for setlist planning, and `tiv_scoring.py`'s Tonal Interval Vector for a
-continuous harmonic score. Do not conflate them: Camelot answers "is this move common in DJ
-practice", TIV answers "how tonally close are these keys".
+**Harmonic compatibility.** Several scorers exist; use the one your caller already uses.
+`key_consonance()` in `key_detection.py` drives the mix itself (overlap length, exit effect, stem
+gate). `_camelot_move_analysis()` in `music_intelligence.py` ranks recommendations and scores a
+finished transition. `camelot_modulation()` gives setlist planning a cost per named move.
+`MetadataClient.compatibility_score()` in `track_metadata.py` answers `/compatibility`.
+`tiv_scoring.py` compares the measured note content of two songs and is reported, not acted on.
+The table of who calls what is in `docs/agents/MIXING_MAP.md`, "Key and Camelot".
 
 **Job store.** SQLite write through with an in memory dict for O(1) reads. Jobs recorded as
 RUNNING or PENDING at process start are rolled back on restart. Cancel via `DELETE /jobs/{id}`.
@@ -225,9 +234,10 @@ maintainer's machine. It is not in the repository (`.gitignore:101` ignores `.cl
 | Legal | `/legal`, `/legal/:page` | Public, no sign in: Terms, Privacy, DMCA (with the report form), Acceptable Use |
 | DJ Widget | `/widget` | Compact recommendation panel with a Document Picture in Picture pop out |
 
-The catalogue is operator curated: there is no in app track acquisition. Tracks enter through
-the operator ingest tool `scripts/download.py` (ccMixter and Internet Archive, licence check,
-Demucs, analysis).
+There is no in app track acquisition. Tracks enter from the terminal: a folder of files with
+`./start.sh scan FOLDER` (`scripts/scan.py`), one file with
+`remixmate add FILE` (`scripts/core/local_ingest.py`), catalogue tracks through the operator
+ingest tool `scripts/download.py` (ccMixter and Internet Archive, licence check, Demucs, analysis).
 
 ## Design system
 
@@ -252,30 +262,29 @@ Separating tracks into stems and keeping the library clean. CPU separation is sl
 
 - Config: `config.yaml` `separation:` block, `model` (`htdemucs` | `htdemucs_ft` | `mdx_extra`)
   and `device`. Storage keys `keep_raw_after_separation` and `prune_on_download` sit in the
-  `library:` block; the AI model memory budget `max_vram_gb` (12.0) sits in `generative:`.
+  `library:` block.
 - Device: `scripts/core/stems.py::_detect_device()` calls `scripts/core/gpu.py::get_device()`,
   which picks MPS on Apple Silicon, then CUDA, then CPU. Force one with `REMIXMATE_DEVICE`.
 - Ingest plus separation: `scripts/download.py`, the operator catalogue ingest tool.
-- Bridge integration: `scripts/remixmate_cli.py` `generate_stems_and_params(base_song,
-  match_song, out_dir)`.
 - Cleanup: `python -m scripts.purge_library` lists songs with no `full.wav`, no
   `full_enhanced.wav` and no stems (dry run); `--apply` deletes them.
 
 **Rules**
 
-- Respect `generative.max_vram_gb` so separation and the other AI models do not run out of memory
-  together.
+- Separation does not read `generative.max_vram_gb`; that budget covers the AI Lab models only. Do
+  not run both at once on a small machine.
+- A split either yields all four stems or fails. Stems are stored at the level Demucs gave them,
+  because their sum is the song's only source once `full.wav` is pruned.
 - Missing stems are not a crash. A song folder with no source audio and no stems is a failed or
   shell ingest; route it through `purge_library` rather than silently producing an empty remix.
-- Stem paths and mix params come from the CLI helper, never from hardcoded guesses.
+- Get stem paths from `scripts/core/audio_source.py::stem_files`: a stem can be `.flac` or `.wav`.
 - Never commit keys. `config.local.yaml` is gitignored; secrets live there.
 
 **Before calling stem work done**
 
 - Did the log line `[stems] Device:` name the device you expected?
-- Is the memory budget respected?
 - Are missing stem songs handled rather than silently mixed?
-- Do stem paths come from the CLI helper?
+- Does a song with compressed (`.flac`) stems work too?
 
 ## Gotchas
 
@@ -335,10 +344,9 @@ Separating tracks into stems and keeping the library clean. CPU separation is sl
 - **Per stem LUFS targets** (`data/stem_lufs_targets.json`) must be generated once via
   `POST /library/calibrate-lufs` before `normalize_stems_to_corpus_targets()` uses corpus derived
   values; otherwise it silently falls back to `_STEM_FALLBACK_TARGETS` in `mastering.py`.
-- **Demucs auto selects MPS on Apple Silicon.** No caller passes `separation.device` from config
-  into `separate_song_stems()`, so the `device` key in `config.yaml` has no effect; every run
-  uses `device="auto"`, which resolves through `gpu.get_device()` (MPS, then CUDA, then CPU). To
-  force a device set `REMIXMATE_DEVICE=cpu|mps|cuda`. If Demucs fails on MPS or CUDA,
+- **Demucs auto selects MPS on Apple Silicon.** `separation.device` in `config.yaml` is `auto`,
+  which resolves through `gpu.get_device()` (MPS, then CUDA, then CPU). To force a device set that
+  key or `REMIXMATE_DEVICE=cpu|mps|cuda`. If Demucs fails on MPS or CUDA,
   `stems.py` retries once on CPU, which is much slower.
 - **`config.local.yaml` is gitignored.** Never commit API keys to `config.yaml`.
 - **Production frontend is Cloudflare Pages.** In dev, Vite proxies `/api/*` (prefix stripped),

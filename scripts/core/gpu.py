@@ -235,51 +235,16 @@ def gpu_time_stretch(
     device: Optional[str] = None,
 ) -> np.ndarray:
     """
-    Time-stretch audio on GPU if available, falling back to librosa.
+    Time-stretch a 1-D float32 array with librosa; rate > 1 speeds it up.
 
-    Uses torchaudio's phase vocoder when available for significant speedup,
-    especially in batch scenarios (instrument lab).
-
-    Parameters
-    ----------
-    audio  : 1-D float32 numpy array
-    rate   : stretch factor (>1 = speed up, <1 = slow down)
-    sr     : sample rate
-    device : optional device override
-
-    Returns
-    -------
-    Time-stretched audio as numpy array
+    The GPU branch this once had raised on every GPU and fell back to librosa,
+    so it was removed. The name and the `sr` and `device` arguments stay for the
+    frozen classic engine, which calls it.
     """
     if abs(rate - 1.0) < 0.001:
         return audio  # no stretch needed
-
-    torch = _import_torch()
-    dev = device or get_device()
-
-    if torch is not None and dev != "cpu":
-        try:
-            import torchaudio
-            t = torch.from_numpy(audio.astype(np.float32)).unsqueeze(0).to(dev)
-            n_fft = 2048
-            hop = 512
-            window = torch.hann_window(n_fft, device=dev)
-            stft = torch.stft(t, n_fft=n_fft, hop_length=hop,
-                              win_length=n_fft, window=window, return_complex=True)
-            stretched = torchaudio.functional.phase_vocoder(stft, rate, torch.tensor([hop]))
-            result = torch.istft(stretched, n_fft=n_fft, hop_length=hop,
-                                 win_length=n_fft, window=window)
-            return result.squeeze(0).detach().cpu().numpy()
-        except (ImportError, Exception) as e:
-            log.debug("[gpu] torchaudio phase_vocoder unavailable (%s), falling back to librosa", e)
-
-    # CPU fallback
-    try:
-        import librosa
-        return librosa.effects.time_stretch(audio, rate=rate)
-    except ImportError:
-        log.warning("[gpu] Neither torchaudio nor librosa available for time_stretch")
-        return audio
+    import librosa
+    return librosa.effects.time_stretch(audio, rate=rate)
 
 
 def gpu_resample(

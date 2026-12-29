@@ -46,6 +46,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
+from scripts.core.audio_source import stem_files
 from scripts.core.audit import log_audit
 from scripts.core.gpu import get_device
 from scripts.core.paths import song_dir
@@ -506,12 +507,7 @@ def tokenize_stems(
         log_audit("tokenization_error", resource=song_name, metadata={"error": error})
         return TokenResult(success=False, song_name=song_name, codec=config.codec, error=error)
 
-    # Standard Demucs stems
-    stem_names = ["vocals", "drums", "bass", "other"]
-    stem_paths = {name: song_path / f"{name}.wav" for name in stem_names}
-
-    # Filter to stems that exist
-    existing_stems = {name: path for name, path in stem_paths.items() if path.exists()}
+    existing_stems = {path.stem: path for path in stem_files(song_name)}
 
     if not existing_stems:
         error = f"No stems found in {song_path}"

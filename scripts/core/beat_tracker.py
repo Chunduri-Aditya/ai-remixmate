@@ -14,7 +14,7 @@ LibrosaBeatTracker (default)
     heuristic).  Accurate to ~1 bar but not sample-accurate.
 
 BeatThisTracker
-    Wraps the Beat This! model (Böck & Krebs, ISMIR 2024) — a Beat Transformer
+    Wraps the Beat This! model (Foscarin, Schlüter & Widmer, ISMIR 2024) — a transformer
     that achieves state-of-the-art downbeat accuracy on EDM and pop.
     Install: pip install beat-this
     Falls back gracefully to LibrosaBeatTracker if not installed.
@@ -149,9 +149,8 @@ def resolve_bpm_octave(
     only breaks ties/close calls — a candidate with much stronger raw
     evidence still wins over a merely prior-favoured one.
 
-    This only ever adjusts the scalar BPM, not the detected beat/downbeat
-    times — those come from the tracker's frame-level dynamic program, which
-    is usually right even when the aggregate tempo summary isn't.
+    This only adjusts the scalar BPM. The trackers bring their beat times to the
+    same octave with `beats_at_octave`, so four beats stay one bar at this BPM.
     """
     if bpm is None or not np.isfinite(bpm) or bpm <= 0:
         return 120.0
@@ -215,6 +214,25 @@ def resolve_bpm_octave(
         return float(folded)
 
 
+def beats_at_octave(beat_times: np.ndarray, bpm: float) -> np.ndarray:
+    """
+    Beat times at the octave of `bpm`.
+
+    When the octave correction doubled the tempo the tracker followed, a beat is
+    added halfway between each pair; when it halved it, every other beat goes.
+    Beats that already run at `bpm` come back unchanged.
+    """
+    times = np.asarray(beat_times, dtype=np.float64)
+    if len(times) < 2 or bpm <= 0:
+        return times
+    octaves = int(round(np.log2(bpm * float(np.median(np.diff(times))) / 60.0)))
+    for _ in range(octaves):
+        times = np.sort(np.concatenate([times, (times[1:] + times[:-1]) / 2.0]))
+    for _ in range(-octaves):
+        times = times[::2]
+    return times
+
+
 def refine_bpm_from_beats(
     beat_times: np.ndarray,
     fallback_bpm: float,
@@ -266,9 +284,9 @@ class LibrosaBeatTracker:
     """
     Beat tracker using librosa.beat.beat_track().
 
-    Downbeats are estimated: beat index mod 4 == 0 → assumed downbeat.
-    This is accurate within 1 bar for well-produced 4/4 music but will
-    be off-by-a-bar if the model mis-identifies the downbeat phase.
+    Downbeats are estimated: the first beat of the music is taken as beat 1 of
+    a bar, then every 4th beat. That is right for music that opens on beat 1; a
+    pickup before bar 1 shifts every bar.
     """
 
     def track(self, audio: np.ndarray, sr: int, hop_length: int = 512) -> BeatResult:
@@ -287,6 +305,19 @@ class LibrosaBeatTracker:
         # intervals first, then run the octave correction on the result.
         refined_bpm = refine_bpm_from_beats(beat_times, raw_bpm, frame_s=hop_length / sr)
         bpm = resolve_bpm_octave(refined_bpm, audio, sr, hop_length=hop_length)
+
+        # librosa carries the beat back into the silence before the music. Bars
+        # are counted from the first beat, so drop beats that come more than a
+        # quarter beat before the first sample above -40 dB of the peak.
+        level = np.abs(audio)
+        music_start = int(np.argmax(level > 0.01 * level.max())) / sr if level.size else 0.0
+        first = int(np.searchsorted(beat_times, music_start - 0.25 * 60.0 / max(bpm, 1.0)))
+        beat_frames, beat_times = beat_frames[first:], beat_times[first:]
+
+        on_grid = beats_at_octave(beat_times, bpm)
+        if len(on_grid) != len(beat_times):
+            beat_times = on_grid
+            beat_frames = np.round(beat_times * sr / hop_length).astype(np.int64)
 
         # Estimate downbeats: every 4th beat starting at index 0
         downbeat_indices = beat_frames[::4]
@@ -308,7 +339,7 @@ class LibrosaBeatTracker:
 
 class BeatThisTracker:
     """
-    Beat tracker using Beat This! (Böck & Krebs, ISMIR 2024).
+    Beat tracker using Beat This! (Foscarin, Schlüter & Widmer, ISMIR 2024).
 
     Produces *model-predicted* downbeats — not just bar-aligned heuristics.
     Requires: pip install beat-this (~50 MB model, ~1s inference per 3min clip)
@@ -318,7 +349,7 @@ class BeatThisTracker:
 
     def track(self, audio: np.ndarray, sr: int, **_) -> BeatResult:
         try:
-            from beat_this.inference import File2Beats  # type: ignore
+            from beat_this.inference import Audio2Beats  # type: ignore
         except ImportError:
             log.warning(
                 "[beat_tracker] beat-this not installed — falling back to librosa. "
@@ -327,24 +358,9 @@ class BeatThisTracker:
             return LibrosaBeatTracker().track(audio, sr)
 
         try:
-            import os
-            import tempfile
-
-            import librosa as _librosa
-            import soundfile as _sf
-
-            # Beat This! works on file paths, not raw arrays.
-            # Write to a temp WAV, run inference, clean up.
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-                tmp_path = f.name
-
-            audio_16k = _librosa.resample(audio.astype(np.float32), orig_sr=sr, target_sr=16000)
-            _sf.write(tmp_path, audio_16k, 16000)
-
-            predictor = File2Beats(device="cpu", dbn=True)
-            beats_arr, downbeats_arr = predictor(tmp_path)
-
-            os.unlink(tmp_path)
+            # dbn=True would need madmom, which beat-this does not install.
+            predictor = Audio2Beats(device="cpu", dbn=False)
+            beats_arr, downbeats_arr = predictor(audio.astype(np.float32), sr)
 
             beat_times = np.asarray(beats_arr, dtype=np.float64)
             downbeat_times = np.asarray(downbeats_arr, dtype=np.float64)
@@ -354,6 +370,8 @@ class BeatThisTracker:
                 intervals = np.diff(beat_times)
                 bpm = float(60.0 / np.median(intervals))
                 bpm = resolve_bpm_octave(bpm, audio, sr, hop_length=512)
+                beat_times = beats_at_octave(beat_times, bpm)
+                downbeat_times = beats_at_octave(downbeat_times, bpm / 4.0)
             else:
                 bpm = 120.0
 

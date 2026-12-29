@@ -88,7 +88,6 @@ REMIX_BODY = {
     "song_a": "alpha",
     "song_b": "beta",
     "transition_bars": 32,
-    "preset": "techno",
     "bridge_beat_mode": "auto",
     "bridge_beat_genre": "house",
     "bridge_beat_intensity": 0.6,
@@ -98,7 +97,6 @@ REMIX_BODY = {
 CHAIN_BODY = {
     "songs": ["a", "b", "c"],
     "transition_bars": 8,
-    "preset": "house",
     "transition_effect": "echo",
 }
 
@@ -183,7 +181,6 @@ def test_meta_request_is_persisted_to_the_database(client, store):
     assert meta["request"]["song_a"] == "alpha"
     assert meta["request"]["song_b"] == "beta"
     assert meta["request"]["transition_bars"] == 32
-    assert meta["request"]["preset"] == "techno"
     assert meta["request"]["transition_effect"] == "stepped"
     # user stamp from create_job still present alongside the request
     assert meta["user_id"] == DEFAULT_USER

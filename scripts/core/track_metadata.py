@@ -29,7 +29,6 @@ import json
 import logging
 import math
 import os
-import re
 import sqlite3
 import time
 import urllib.parse
@@ -37,6 +36,8 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from scripts.core.key_detection import camelot_distance
 
 log = logging.getLogger(__name__)
 
@@ -174,11 +175,12 @@ _CAMELOT: Dict[Tuple[str, str], str] = {
     ("A",  "major"): "11B", ("F#", "minor"): "11A",
     ("E",  "major"): "12B", ("Db", "minor"): "12A",
     # Enharmonic aliases
-    ("C#", "major"): "3B",  ("G#", "minor"): "1A",
+    ("C#", "major"): "3B",  ("C#", "minor"): "12A",
+    ("G#", "minor"): "1A",
     ("G#", "major"): "4B",  ("D#", "minor"): "2A",
     ("D#", "major"): "5B",  ("A#", "minor"): "3A",
     ("A#", "major"): "6B",
-    ("Gb", "major"): "2B",  ("Cb", "minor"): "12A",
+    ("Gb", "major"): "2B",  ("Cb", "minor"): "10A",
     ("Cb", "major"): "1B",
 }
 
@@ -186,28 +188,6 @@ _CAMELOT: Dict[Tuple[str, str], str] = {
 def key_to_camelot(key: str, mode: str) -> Optional[str]:
     """Convert a standard key + mode to a Camelot wheel position."""
     return _CAMELOT.get((key.strip().title(), mode.strip().lower()))
-
-
-def camelot_distance(a: str, b: str) -> int:
-    """
-    Return the harmonic distance between two Camelot positions (0 = same key).
-    0 = perfect match, 1 = adjacent (one semitone shift), 6 = tritone (worst).
-    """
-    if a == b:
-        return 0
-    def _parse(c: str) -> Tuple[int, str]:
-        m = re.match(r"(\d{1,2})([AB])", c.upper())
-        if not m:
-            return 0, "B"
-        return int(m.group(1)), m.group(2)
-
-    num_a, side_a = _parse(a)
-    num_b, side_b = _parse(b)
-
-    if side_a != side_b:
-        return 999  # different modes — very incompatible
-    diff = abs(num_a - num_b)
-    return min(diff, 12 - diff)  # circular distance on 12-position wheel
 
 
 def _register_closeness(hz_a: float, hz_b: float) -> float:
@@ -891,11 +871,9 @@ class MetadataClient:
         key_score = 0.5  # default: unknown
         if meta_a.camelot and meta_b.camelot:
             dist = camelot_distance(meta_a.camelot, meta_b.camelot)
-            if dist == 999:      # different modes
-                key_score = 0.0
-            elif dist == 0:
+            if dist == 0:
                 key_score = 1.0
-            elif dist == 1:
+            elif dist == 1:      # wheel neighbour, or relative major/minor (8A, 8B)
                 key_score = 0.85
             elif dist == 2:
                 key_score = 0.5

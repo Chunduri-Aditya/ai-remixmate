@@ -22,6 +22,7 @@ sweep, so it can only ever touch the directory it was handed — one user's
 
 from __future__ import annotations
 
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -32,6 +33,11 @@ from scripts.core.logging_utils import get_logger
 _log = get_logger(__name__)
 
 _SECONDS_PER_DAY = 86_400
+
+# Session folders as the renderers name them. Installs from before per user
+# folders have these at the top of outputs/, where sweep_all_users() looks for
+# users; no user id has this shape ("local", or a Supabase uuid).
+_SESSION_DIR_RE = re.compile(r"(?:dj|chain|beat|lab|gen)_.+|[0-9a-f]{8}")
 
 
 @dataclass
@@ -172,7 +178,8 @@ def sweep_all_users() -> dict[str, RetentionResult]:
     """Sweep every ``outputs/<uid>/`` with the configured limits and mark each
     swept session's jobs expired. Independent of the acting user. Best-effort
     per user, like ``sweep_current_user``: one failing user dir is logged and
-    the rest still run. Returns the result per user id."""
+    the rest still run. Session folders at the top level (see _SESSION_DIR_RE)
+    are left alone. Returns the result per user id."""
     from scripts.core import paths
     from scripts.core.config import cfg
 
@@ -182,6 +189,8 @@ def sweep_all_users() -> dict[str, RetentionResult]:
     if not root.is_dir():
         return results
     for user_root in sorted(p for p in root.iterdir() if p.is_dir()):
+        if _SESSION_DIR_RE.fullmatch(user_root.name):
+            continue  # a render from before per user folders, not a user
         try:
             result = sweep_dir(
                 user_root,

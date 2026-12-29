@@ -12,9 +12,9 @@ interface WaveformDeckProps {
   src: string
   /** Deck accent color as a hex string, e.g. '#f59e0b'. */
   color: string
-  /** Transition cue start in seconds (optional — from transition_plan). */
+  /** Transition cue start in seconds (optional, from a finished render). */
   cueStart?: number
-  /** Transition cue end in seconds (optional — from transition_plan). */
+  /** Transition cue end in seconds (optional, from a finished render). */
   cueEnd?: number
   /** Whether global Mix Deck playback shortcuts should target this deck. */
   shortcutTarget?: boolean
@@ -57,6 +57,8 @@ export function WaveformDeck({ src, color, cueStart, cueEnd, shortcutTarget = fa
       barRadius:     2,
       interact:      true,
       normalize:     true,
+      // The API may live on another domain; the session cookie must go along.
+      fetchParams:   { credentials: 'include' },
     })
 
     wsRef.current = ws

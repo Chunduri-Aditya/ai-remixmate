@@ -62,7 +62,7 @@ Flags, combinable with `frontend` and `api`:
 | `--no-open` | do not open a browser tab |
 | `--dev` | run the API with `--reload`, watching `scripts/` only |
 | `--https` | serve the API over TLS, generating `certs/cert.pem` and `certs/key.pem` with `certs/generate.sh` (mkcert, or openssl as fallback) when missing |
-| `--host ADDR` | API bind address; the default is `127.0.0.1` |
+| `--host ADDR` | API bind address; the default is `127.0.0.1`. It does not change port 5173, see below |
 
 Those five are the only modes. The retired `ui` and `both` modes print a message and exit with status 2.
 
@@ -78,6 +78,8 @@ The ports below are the defaults. Set `REMIXMATE_API_PORT` and `REMIXMATE_UI_POR
 | DJ widget | http://localhost:5173/widget |
 | API docs | http://127.0.0.1:8000/docs |
 | Liveness probe | http://127.0.0.1:8000/health/live |
+
+The API port answers this computer only. The React UI on port 5173 answers the whole local network, with no sign in, and passes every request on to the API (`host: true` and the `/api` proxy in `frontend/vite.config.ts`). So any device on the same Wi-Fi can use the app, including delete. `./start.sh api` starts the API without the UI.
 
 ## Running the checks
 

@@ -45,10 +45,11 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
+from scripts.core.audio_source import load_clip
 from scripts.core.audit import log_audit
 from scripts.core.gpu import get_device
 from scripts.core.logging_utils import get_logger
-from scripts.core.paths import OUTPUTS_DIR, song_dir
+from scripts.core.paths import OUTPUTS_DIR
 
 log = get_logger(__name__)
 
@@ -141,32 +142,7 @@ class InpaintResult:
 def _load_stem(song_name: str, stem: str, duration_sec: float = None,
                offset_sec: float = 0.0) -> Tuple[np.ndarray, int]:
     """Load a stem (or full audio) from the library. Returns (audio, sr)."""
-    import librosa
-    d = song_dir(song_name)
-
-    if stem == "full":
-        candidates = [d / "full.wav", d / "full.flac"]
-    else:
-        candidates = [
-            d / f"{stem}.wav",
-            d / f"{stem}.flac",
-            d / "full.wav",
-            d / "full.flac",
-        ]
-
-    src = next((p for p in candidates if p.exists()), None)
-    if src is None:
-        raise FileNotFoundError(
-            f"No audio for '{song_name}' (stem='{stem}'). "
-            f"Checked: {[str(p) for p in candidates]}"
-        )
-
-    audio, sr = librosa.load(
-        str(src), sr=None, mono=True,
-        offset=offset_sec,
-        duration=duration_sec,
-    )
-    return audio, sr
+    return load_clip(song_name, stem, offset=offset_sec, duration=duration_sec)
 
 
 def _detect_bpm(audio: np.ndarray, sr: int) -> float:

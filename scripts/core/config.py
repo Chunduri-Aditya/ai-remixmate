@@ -49,7 +49,7 @@ class AudioConfig:
 class RemixConfig:
     default_preset: str              = "radio"
     optimizer_iterations: int        = 50
-    max_pitch_shift_semitones: float = 2.0
+    max_pitch_shift_semitones: int = 3
     beat_alignment_tolerance_ms: float = 40.0
     # Load cap (seconds) per song for task_dj_remix / task_dj_chain; env
     # override REMIXMATE_REMIX_MAX_SONG_SECONDS.
@@ -117,20 +117,18 @@ class DJConfig:
     # Confidence gate on the render path (DJ_ENGINE_IMPROVEMENT_PLAN.md §2.1):
     # below this threshold, task_dj_remix falls back to the plain render()
     # crossfade instead of committing to the full stem-aware blend, even when
-    # both songs' stems are on disk. Reuses the same 0.35 "harmonic clash"
-    # cutoff plan_transition() already applies to shorten transition_bars —
-    # see scripts/api/task_modules/remix.py::_should_use_stem_blend().
+    # both songs' stems are on disk. Not the 0.35 clash cutoff
+    # that shortens transition_bars in plan_transition(): this one weighs key fit
+    # and spectral match together, see
+    # scripts/api/task_modules/remix.py::_should_use_stem_blend().
     transition_confidence_threshold: float = 0.30
 
 
 @dataclass
 class LibraryConfig:
-    max_size_gb: float              = 20.0   # GB cap before LRU eviction
+    max_size_gb: float              = 20.0   # GB cap, enforced only by POST /library/storage/evict
     keep_raw_after_separation: bool = False  # keep full.wav after stems produced
     prune_on_download: bool         = True   # auto-prune after each separation
-    auto_evict_on_download: bool    = True   # run evict_lru() after every download (can
-                                              # silently delete OTHER old songs — surfaced
-                                              # in download job results either way)
     library_dir: str                = ""     # "" = default <project_root>/library.
                                               # Set to an absolute path to store the
                                               # library on an external drive or NAS mount
@@ -161,7 +159,7 @@ class DatabaseConfig:
 
 @dataclass
 class ApiConfig:
-    host: str              = "0.0.0.0"
+    host: str              = "127.0.0.1"
     port: int              = 8000
     workers: int           = 1
     reload: bool           = False

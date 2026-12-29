@@ -34,12 +34,11 @@ function isTypingTarget(target: EventTarget | null) {
 }
 
 export function useKeyboardShortcuts(
-  onShowHelp: () => void,
-  onHideHelp: () => void,
+  helpOpen: boolean,
+  setHelpOpen: (open: boolean) => void,
 ) {
   const navigate = useNavigate()
   const location = useLocation()
-  const setActiveNav = useAppStore((s) => s.setActiveNav)
   const inspectorOpen = useAppStore((s) => s.inspectorOpen)
   const toggleInspector = useAppStore((s) => s.toggleInspector)
   const { data: features } = useFeatures()
@@ -68,7 +67,6 @@ export function useKeyboardShortcuts(
 
       if (hasCommandModifier && key === 'k') {
         e.preventDefault()
-        setActiveNav('library-atlas')
         navigate('/library-atlas')
         window.setTimeout(() => focusLibrarySearch(), 0)
         return
@@ -76,12 +74,10 @@ export function useKeyboardShortcuts(
 
       if (hasCommandModifier && /^[1-8]$/.test(e.key)) {
         e.preventDefault()
-        const destination = NUMBER_NAV[Number(e.key) - 1]
-        if (destination) {
-          if (destination.id === 'ai-lab' && !generative) return
-          setActiveNav(destination.id)
-          navigate(destination.path)
-        }
+        // Same order as the rail, which leaves AI Lab out while it is off.
+        const pages = NUMBER_NAV.filter((item) => item.id !== 'ai-lab' || generative)
+        const destination = pages[Number(e.key) - 1]
+        if (destination) navigate(destination.path)
         return
       }
 
@@ -93,12 +89,14 @@ export function useKeyboardShortcuts(
         return
       }
 
-      if (e.key === '?') { onShowHelp(); return }
+      if (e.key === '?') { setHelpOpen(true); return }
       if (e.key === 'Escape') {
-        onHideHelp()
-        if (inspectorOpen) toggleInspector()
+        // One layer at a time: the help, then the inspector.
+        if (helpOpen) setHelpOpen(false)
+        else if (inspectorOpen) toggleInspector()
         return
       }
+      if (e.key === 'i' && !gPressed.current) { toggleInspector(); return }
 
       if (e.key === 'g') {
         gPressed.current = true
@@ -110,13 +108,11 @@ export function useKeyboardShortcuts(
       if (gPressed.current && NAV_MAP[e.key]) {
         gPressed.current = false
         if (e.key === 'a' && !generative) return
-        const destination = NUMBER_NAV.find((item) => item.path === NAV_MAP[e.key])
-        if (destination) setActiveNav(destination.id)
         navigate(NAV_MAP[e.key])
       }
     }
 
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [navigate, location.pathname, onShowHelp, onHideHelp, inspectorOpen, toggleInspector, setActiveNav, generative])
+  }, [navigate, location.pathname, helpOpen, setHelpOpen, inspectorOpen, toggleInspector, generative])
 }

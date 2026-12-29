@@ -5,6 +5,7 @@
    ============================================================ */
 
 :root {
+  color-scheme: dark;   /* native selects, scrollbars and autofill match the theme */
 
   /* --- COLOR: Base surfaces --- */
   --color-bg-void:      #05050a;   /* deepest background (body) */

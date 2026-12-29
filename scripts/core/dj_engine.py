@@ -42,6 +42,12 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from scripts.core.dj_analysis import (
+    _CLASH_SCORE,
+    TransitionPlan,
+    analyze_structure,
+)
+
 # Re-export data structures and analysis functions for backward compatibility
 from scripts.core.dj_analysis import (
     Section as Section,
@@ -50,13 +56,8 @@ from scripts.core.dj_analysis import (
     SongStructure as SongStructure,
 )
 from scripts.core.dj_analysis import (
-    TransitionPlan,
-    analyze_structure,
-)
-from scripts.core.dj_analysis import (
     plan_transition as plan_transition,
 )
-from scripts.core.key_detection import pitch_shift_audio
 
 # Mastering utilities — used for per-stem LUFS normalization in render_stem_blend()
 from scripts.core.mastering import (
@@ -85,9 +86,6 @@ log = logging.getLogger(__name__)
 
 try:
     from scripts.core.config import cfg as _cfg
-    _HP_START_HZ: float     = getattr(getattr(_cfg, "dj", None), "hp_filter_start_hz", 400.0)
-    _HP_END_HZ: float       = getattr(getattr(_cfg, "dj", None), "hp_filter_end_hz", 80.0)
-    _BASS_CROSSOVER: float  = getattr(getattr(_cfg, "dj", None), "bass_crossover_hz", 150.0)
     # "Strength" (S) in Hafezi & Reiss (2015) Eq.(2): B = -2**S * M. Default 0
     # attenuates exactly as much masking as is detected; raise to duck harder,
     # lower (negative) to duck more gently. See scripts/core/spectral_mixing.py.
@@ -97,9 +95,6 @@ try:
     _MASKING_EQ_STRENGTH: float = getattr(getattr(_cfg, "dj", None), "masking_eq_strength", 0.0)
     _MASKING_EQ_MAX_ATTEN_DB: float = getattr(getattr(_cfg, "dj", None), "masking_eq_max_atten_db", 6.0)
 except Exception:
-    _HP_START_HZ     = 400.0
-    _HP_END_HZ       = 80.0
-    _BASS_CROSSOVER  = 150.0
     _MASKING_EQ_ENABLED = True
     _MASKING_EQ_STRENGTH = 0.0
     _MASKING_EQ_MAX_ATTEN_DB = 6.0
@@ -140,35 +135,6 @@ def _apply_filter(audio: np.ndarray, b, a) -> np.ndarray:
         return lfilter(b, a, audio).astype(audio.dtype)
     except Exception:
         return audio
-
-
-def _make_hp_ramp(total_samples: int, sr: int,
-                  start_hz: float, end_hz: float,
-                  audio: np.ndarray) -> np.ndarray:
-    """
-    Apply a high-pass filter to audio with a cutoff that ramps linearly
-    from start_hz → end_hz over the duration of audio.
-
-    Implemented by dividing audio into small chunks and filtering each chunk
-    with a progressively lower cutoff.
-    """
-    num_chunks = 16
-    chunk_size = total_samples // num_chunks
-    if chunk_size < 512:
-        # Too short to ramp — just apply a fixed HP at start_hz
-        b, a = _butter_highpass(start_hz, sr)
-        return _apply_filter(audio, b, a)
-
-    out = np.zeros_like(audio)
-    for i in range(num_chunks):
-        t = i / max(num_chunks - 1, 1)         # 0 → 1
-        cutoff = start_hz + t * (end_hz - start_hz)
-        b, a = _butter_highpass(max(cutoff, 10.0), sr)
-        s = i * chunk_size
-        e = s + chunk_size if i < num_chunks - 1 else total_samples
-        out[s:e] = _apply_filter(audio[s:e], b, a)
-
-    return out
 
 
 def _stem_bass_ramp(
@@ -279,6 +245,21 @@ def _safe_ratio(ratio: float) -> float:
     return float(min(max(ratio, _MIN_STRETCH), _MAX_STRETCH))
 
 
+# Closer to 1 than this and B is left alone. 0.2 percent keeps two songs of the
+# same tempo out of the phase vocoder; over a 16 bar window it is 64 ms at most.
+_NO_STRETCH_BAND = 0.002
+
+
+def _effective_ratio(ratio: float) -> float:
+    """The rate `_time_stretch` really applies: 1.0 inside the no stretch band.
+
+    Every index into stretched audio must divide by this value, never by the
+    planned ratio, or a cue point moves when the stretch was skipped.
+    """
+    ratio = _safe_ratio(ratio)
+    return 1.0 if abs(ratio - 1.0) < _NO_STRETCH_BAND else ratio
+
+
 def _safe_bpm(bpm: float, default: float = 120.0) -> float:
     """Return a finite, positive BPM, falling back to `default`."""
     if bpm is None or not math.isfinite(bpm) or bpm <= 0.0:
@@ -286,11 +267,47 @@ def _safe_bpm(bpm: float, default: float = 120.0) -> float:
     return float(bpm)
 
 
-def _time_stretch(audio: np.ndarray, ratio: float) -> np.ndarray:
+def _phase_vocoder(audio: np.ndarray, rate: float, n_fft: int = 2048, hop: int = 512) -> np.ndarray:
     """
-    Time-stretch audio by ratio using librosa's phase vocoder.
+    Phase vocoder with identity phase locking (Laroche and Dolson, 1999).
+
+    librosa's phase vocoder advances every frequency bin on its own, so bins
+    that belong to one sound drift apart: about 3 dB of level is lost per pass
+    and drum hits smear by up to 40 ms. Here only the spectral peaks advance,
+    and each other bin keeps its phase relative to the nearest peak.
+    """
+    import librosa
+
+    spec = librosa.stft(audio, n_fft=n_fft, hop_length=hop)
+    n_bins, n_frames = spec.shape
+    mag   = np.pad(np.abs(spec), ((0, 0), (0, 2)))
+    phase = np.pad(np.angle(spec), ((0, 0), (0, 2)))
+    bins  = np.arange(n_bins)
+    omega = 2.0 * np.pi * hop * bins / n_fft          # expected phase advance per hop
+    steps = np.arange(0, n_frames, rate)
+    out   = np.empty((n_bins, len(steps)), dtype=np.complex64)
+    acc   = phase[:, 0]                               # accumulated output phase
+
+    for t, step in enumerate(steps):
+        i = int(step)
+        m = (1.0 - (step - i)) * mag[:, i] + (step - i) * mag[:, i + 1]
+        peaks = np.flatnonzero((m[1:-1] > m[:-2]) & (m[1:-1] >= m[2:])) + 1
+        if len(peaks):
+            nearest = peaks[np.searchsorted((peaks[1:] + peaks[:-1] + 1) // 2, bins, side="right")]
+            acc = acc[nearest] + phase[:, i] - phase[nearest, i]
+        out[:, t] = m * np.exp(1j * acc)
+        advance = phase[:, i + 1] - phase[:, i] - omega
+        acc = acc + omega + advance - 2.0 * np.pi * np.round(advance / (2.0 * np.pi))
+
+    return librosa.istft(out, n_fft=n_fft, hop_length=hop, length=int(round(len(audio) / rate)))
+
+
+def _time_stretch(audio: np.ndarray, ratio: float, semitones: float = 0.0) -> np.ndarray:
+    """
+    Change tempo by ratio and pitch by semitones, in one phase vocoder pass.
     ratio > 1.0 → speed up (higher BPM); ratio < 1.0 → slow down.
-    Returns input unchanged if ratio is within 2% of 1.0.
+    Returns input unchanged if ratio is within _NO_STRETCH_BAND of 1.0 and
+    semitones is 0.
     """
     raw = ratio
     ratio = _safe_ratio(ratio)
@@ -311,18 +328,18 @@ def _time_stretch(audio: np.ndarray, ratio: float) -> np.ndarray:
             )
         else:
             log.info("Clamped stretch ratio %.3f → %.3f", raw, ratio)
-    if abs(ratio - 1.0) < 0.02:
+    ratio = _effective_ratio(ratio)
+    if ratio == 1.0 and semitones == 0.0:
         return audio
     try:
-        from scripts.core.gpu import gpu_time_stretch
-        return gpu_time_stretch(audio, rate=ratio)
-    except ImportError:
-        try:
-            import librosa
-            return librosa.effects.time_stretch(audio, rate=ratio)
-        except Exception as e:
-            log.warning("Time stretch failed (ratio=%.3f): %s", ratio, e)
-            return audio
+        import librosa
+        # Stretch by the pitch factor as well, then resample back: the
+        # resampling moves the pitch and restores the length the ratio asks for.
+        pitch = 2.0 ** (semitones / 12.0)
+        out = _phase_vocoder(audio, ratio / pitch)
+        if semitones != 0.0:
+            out = librosa.resample(out, orig_sr=44100.0 * pitch, target_sr=44100.0)
+        return out.astype(np.float32)
     except Exception as e:
         log.warning("Time stretch failed (ratio=%.3f): %s", ratio, e)
         return audio
@@ -452,6 +469,17 @@ def _apply_reverb_tail(
     if peak > 1.0:
         result /= peak
     return result.astype(np.float32)
+
+
+def _apply_exit_effect(audio: np.ndarray, sr: int, bpm: float, effect: str) -> np.ndarray:
+    """Song A's window with the named effect; any other name leaves it as it is."""
+    if effect == "echo":
+        return _apply_echo_out(audio, sr, bpm)
+    if effect == "filter":
+        return _apply_filter_sweep(audio, sr, direction="out")
+    if effect == "reverb":
+        return _apply_reverb_tail(audio, sr)
+    return audio
 
 
 # ---------------------------------------------------------------------------
@@ -594,14 +622,15 @@ def _extract_rhythmic_loop(
 
 
 def _clamp_entry_sample(entry_sample: int, track_len: int, trans_samples: int,
-                        sr: int, context: str = "render") -> int:
+                        sr: int, bar_samples: float, context: str = "render") -> int:
     """Clamp Song B's entry so a full transition window of B still exists.
 
     Clamping only to ``len - 1`` leaves a 1-sample slice plus zero padding when
     the plan puts the entry near the end of B: the incoming track is absent for
     the whole second half and the transition renders into silence, with no
-    error and no warning. Back the entry up to the latest position that still
-    yields ``trans_samples`` of material, and say so in the log.
+    error and no warning. Back the entry up by whole bars, so B stays on its bar
+    grid, until ``trans_samples`` of material fit, and say so in the log. Only
+    when no whole bar step fits does the entry leave the grid.
 
     plan_transition() snaps entries to phrase boundaries and normally avoids
     this, so a clamp here means an externally supplied or hand-edited plan.
@@ -617,14 +646,17 @@ def _clamp_entry_sample(entry_sample: int, track_len: int, trans_samples: int,
         )
         return 0
     if entry_sample > latest:
+        bars_back = math.ceil((entry_sample - latest) / bar_samples)
+        on_grid = int(round(entry_sample - bars_back * bar_samples))
+        backed_up = on_grid if 0 <= on_grid <= latest else latest
         log.warning(
             "[%s] entry_time_b lands %.2fs past the last position that fits a "
             "%.2fs transition; backing the entry up to %.2fs so Song B is "
             "actually audible.",
             context, (entry_sample - latest) / sr,
-            trans_samples / sr, latest / sr,
+            trans_samples / sr, backed_up / sr,
         )
-        return latest
+        return backed_up
     return max(0, entry_sample)
 
 
@@ -753,9 +785,9 @@ class DJEngine:
 
     The engine applies:
       1. Tempo matching (time-stretch Song B to match Song A's BPM)
-      2. High-pass filter ramp on Song B (introduce without bass clash)
-      3. Bass swap at the midpoint (cut A's bass, release B's bass)
-      4. Volume crossfade (A fades out, B fades in)
+      2. An exit effect on Song A (echo, filter sweep or reverb)
+      3. Bass swap at the midpoint (A's bass is cut as B comes in)
+      4. Volume crossfade over the second half (A fades out, B fades in)
 
     Both clips should be mono numpy arrays at the same sample rate.
     """
@@ -826,38 +858,93 @@ class DJEngine:
         mid  = sig.sosfilt(sos_mid, audio).astype(np.float32)
         high = sig.sosfilt(sos_high, audio).astype(np.float32)
 
-        # Build per-band fades with different speeds
+        # Build per-band fades with different speeds. Every one runs the whole
+        # way, 1 to 0 or 0 to 1, so nothing jumps where the window ends.
         t = np.linspace(0.0, np.pi / 2.0, fade_samples, dtype=np.float32)
+        fast = np.clip(t * 1.4, 0, np.pi / 2)
+        slow = np.pi / 2 * np.linspace(0.0, 1.0, fade_samples, dtype=np.float32) ** 1.6
 
         if direction == "out":
             # Exiting: highs vanish first, bass lingers
-            fade_high = np.cos(np.clip(t * 1.4, 0, np.pi / 2))   # Fast fade
-            fade_mid  = np.cos(t)                                    # Normal
-            fade_low  = np.cos(np.clip(t * 0.65, 0, np.pi / 2))  # Slow fade
+            fade_high, fade_mid, fade_low = np.cos(fast), np.cos(t), np.cos(slow)
         else:
             # Entering: bass arrives first, highs bloom last
-            fade_high = np.sin(np.clip(t * 0.65, 0, np.pi / 2))  # Slow rise
-            fade_mid  = np.sin(t)                                    # Normal
-            fade_low  = np.sin(np.clip(t * 1.4, 0, np.pi / 2))   # Fast rise
+            fade_high, fade_mid, fade_low = np.sin(slow), np.sin(t), np.sin(fast)
 
         # Apply per-band envelopes to the tail (last fade_samples).
         # out: head plays at full amplitude, tail fades 1→0 (song A exits)
         # in:  head is completely silent, tail rises 0→1 (song B enters)
         tail_start = len(audio) - fade_samples
-        low_tail  = low[tail_start:]  * fade_low
-        mid_tail  = mid[tail_start:]  * fade_mid
-        high_tail = high[tail_start:] * fade_high
+        tail = (low[tail_start:]  * fade_low
+                + mid[tail_start:]  * fade_mid
+                + high[tail_start:] * fade_high)
 
+        # The three bands do not add back up to the exact original (the filters
+        # turn its phase), so blend into the untouched song over 30 ms on the
+        # side where it carries on at full level.
+        seam = min(int(0.030 * self.sr), fade_samples // 8)
         if direction == "out":
+            tail[:seam] = _seam_blend(audio[tail_start : tail_start + seam], tail[:seam])
             result = np.copy(audio)
-            result[tail_start:] = low_tail + mid_tail + high_tail
         else:
+            tail[-seam:] = _seam_blend(tail[-seam:], audio[-seam:])
             # Zero the head — Song B is completely silent before the 0 mark.
-            # Matches render_chain()'s b_env[:mid]=0 semantics exactly.
             result = np.zeros_like(audio)
-            result[tail_start:] = low_tail + mid_tail + high_tail
-
+        result[tail_start:] = tail
         return result
+
+    def _transition_window(
+        self,
+        a_trans: np.ndarray,
+        b_trans: np.ndarray,
+        plan: TransitionPlan,
+        bpm: float,
+        transition_effect: str,
+        bridge_beat: Optional[np.ndarray],
+        bridge_gain: float,
+    ) -> np.ndarray:
+        """
+        The overlap of A and B, both already cut to the window and running at
+        `bpm`. render() and render_chain() share it.
+        """
+        sr = self.sr
+        n = len(a_trans)
+
+        # --- Exit effect on Song A ---
+        # "stepped" names a crossfade curve, not an exit effect, and this path
+        # has no stems to step. Treat it as "auto" so a stem-less song keeps the
+        # exit treatment it gets today instead of silently losing it.
+        effect = transition_effect
+        if effect in ("auto", "stepped"):
+            # clashing keys → close with a low pass sweep; else, or unknown → echo throw
+            effect = "filter" if 0.0 <= plan.harmonic_score < _CLASH_SCORE else "echo"
+        a_trans = _apply_exit_effect(a_trans, sr, bpm, effect)
+
+        # --- Bass swap: A loses its bass from the swap bar on ---
+        swap = min(int(plan.eq.bass_swap_bar * (n / max(plan.transition_bars, 1))), n)
+        hp_b, hp_a = _butter_highpass(plan.eq.bass_crossover_hz, sr)
+        a_trans = np.concatenate([a_trans[:swap], _apply_filter(a_trans[swap:], hp_b, hp_a)])
+
+        # --- Sequential handoff crossfade ---
+        #
+        #   Song A  |══FULL══|══FADE OUT══|
+        #   Song B  |░░░░░░░░|══RISE IN═══|
+        #                    ^
+        #                 0 mark / B enters
+        #
+        # First half: Song A alone, Song B silent. Second half: A falls and B
+        # rises per frequency band. The two never play at full level together.
+        tail = n - n // 2
+        mixed = (self._apply_dynamic_eq_fade(a_trans, tail, direction="out")
+                 + self._apply_dynamic_eq_fade(b_trans, tail, direction="in"))
+
+        # --- Bridge beat layer (optional) ---
+        # A full sine arch: it rises from 0, peaks at the midpoint, and falls
+        # back to 0, so the mix gets a "DJ drops a loop" feel.
+        if bridge_beat is not None and len(bridge_beat) > 0:
+            beat = np.tile(bridge_beat, n // len(bridge_beat) + 1)[:n]
+            mixed = mixed + beat * np.sin(np.linspace(0.0, np.pi, n, dtype=np.float32)) * bridge_gain
+        return mixed
 
     # ------------------------------------------------------------------
     # Main render
@@ -946,58 +1033,22 @@ class DJEngine:
         # --- Compute transition sample boundaries ---
         exit_sample_a = int(plan.exit_time_a * sr)
         trans_samples = int(plan.transition_seconds * sr)
-        mid           = trans_samples // 2   # the "0 mark" — where Song B enters
-
-        # entry_sample_b must index into *stretched* B, not original B.
-        # time_stretch(rate=r) speeds up by r×, so t → t/r in stretched time.
-        safe_ratio     = _safe_ratio(plan.tempo_shift_ratio)
-        entry_sample_b = int(plan.entry_time_b * sr / safe_ratio)
-        entry_sample_b = _clamp_entry_sample(
-            entry_sample_b, len(track_b_stretched), trans_samples, sr, "render")
-        exit_sample_a  = max(0, min(exit_sample_a,  len(track_a) - 1))
 
         # --- Beat-grid lock ---
         #
-        # Both exit_sample_a and entry_sample_b are bar boundaries by design
-        # (plan_transition snaps both to phrase boundaries).  After time-stretch
-        # they share the same BPM, so their bar grids should already align.
+        # exit_time_a and entry_time_b are both bar starts (plan_transition snaps
+        # them to the detected bars), and stretched B runs at A's tempo. Starting
+        # B's window exactly on its own bar start therefore puts every bar of B
+        # on a bar of A. Never compare the two cues modulo a bar counted from
+        # sample 0: each file has its own lead in, so that says nothing about
+        # where the bars are.
         #
-        # In practice, two sources of sub-bar drift remain:
-        #   1. int() rounding of sample positions (< 1 sample, negligible)
-        #   2. librosa time_stretch phase-vocoder drift — the output bar period
-        #      may differ from the ideal by up to a few percent, compounding
-        #      over the distance from entry_bar_b to the 0 mark.
-        #
-        # Fix: align both songs to the SAME absolute bar grid.
-        # Since exit_sample_a is a bar boundary, A's bar grid phase at sample n
-        # is  (n - exit_sample_a) % bar_samples.
-        # We want B's entry to have the same absolute bar phase as A's exit
-        # (both on beat 1 of a bar simultaneously) so that at the 0 mark
-        # (mid samples later, same offset for both) they're locked.
-        #
-        bar_samples  = max(1, int(round(sr * 60.0 / plan.bpm_a * 4)))
-        half_bar     = bar_samples // 2
-
-        # A's absolute bar-grid phase at exit (anchors the shared grid)
-        phase_a = exit_sample_a % bar_samples
-
-        # B's absolute bar-grid phase at its computed entry point
-        phase_b = entry_sample_b % bar_samples
-
-        # Correction: shift B so phase_b == phase_a
-        correction = phase_a - phase_b
-        if correction > half_bar:
-            correction -= bar_samples
-        elif correction < -half_bar:
-            correction += bar_samples
-
-        if correction:
-            log.info(
-                "Beat-grid lock: %+d samples (%+.1f ms) — bars stay locked at 0 mark",
-                correction, correction * 1000.0 / sr,
-            )
-
-        b_start = max(0, entry_sample_b + correction)
+        # b_start indexes *stretched* B: time_stretch(rate=r) maps t to t/r.
+        bar_samples    = sr * 60.0 / plan.bpm_a * 4
+        b_start = _clamp_entry_sample(
+            int(round(plan.entry_time_b * sr / _effective_ratio(plan.tempo_shift_ratio))),
+            len(track_b_stretched), trans_samples, sr, bar_samples, "render")
+        exit_sample_a  = max(0, min(exit_sample_a,  len(track_a) - 1))
 
         # --- Extract the overlapping windows ---
         a_trans = track_a[exit_sample_a : exit_sample_a + trans_samples]
@@ -1007,97 +1058,8 @@ class DJEngine:
         a_trans = _pad_or_trim(a_trans, trans_samples)
         b_trans = _pad_or_trim(b_trans, trans_samples)
 
-        # --- Smart transition effect on Song A's exit window ---
-        # "stepped" names a crossfade curve, not an exit effect, and this path
-        # has no stems to step. Treat it as "auto" so a stem-less song keeps the
-        # exit treatment it gets today instead of silently losing it.
-        _eff = transition_effect
-        if _eff in ("auto", "stepped"):
-            if plan.harmonic_score >= 0.0 and plan.harmonic_score < 0.35:
-                _eff = "filter"   # clashing keys → close with LP sweep
-            else:
-                _eff = "echo"     # compatible or unknown → echo throw
-
-        if _eff == "echo":
-            a_trans = _apply_echo_out(a_trans, sr, plan.bpm_a)
-        elif _eff == "filter":
-            a_trans = _apply_filter_sweep(a_trans, sr, direction="out")
-        elif _eff == "reverb":
-            a_trans = _apply_reverb_tail(a_trans, sr)
-        # "none" → no processing
-
-        # --- Apply HP ramp to B (eliminate bass clash in first half) ---
-        hp_ramp_samples = int(plan.transition_seconds / 2 * sr)
-        b_hp_section = b_trans[:hp_ramp_samples]
-        b_hp_ramp = _make_hp_ramp(
-            len(b_hp_section), sr,
-            plan.eq.hp_start_hz,
-            plan.eq.hp_end_hz,
-            b_hp_section,
-        )
-        b_trans_processed = np.concatenate([b_hp_ramp, b_trans[hp_ramp_samples:]])
-
-        # --- Bass swap ---
-        swap_sample = int(plan.eq.bass_swap_bar *
-                          (plan.transition_seconds / max(plan.transition_bars, 1)) * sr)
-        swap_sample = min(swap_sample, trans_samples)
-
-        # Before swap: A keeps bass, B has no bass (already HP'd)
-        # After swap: A loses bass, B gets full bass
-        a_before = a_trans[:swap_sample]
-        a_after  = a_trans[swap_sample:]
-
-        # Cut bass from A after swap point
-        a_hp_b, a_hp_a = _butter_highpass(plan.eq.bass_crossover_hz, sr)
-        a_after_no_bass = _apply_filter(a_after, a_hp_b, a_hp_a)
-
-        a_trans_final = np.concatenate([a_before, a_after_no_bass])
-        b_trans_final = b_trans_processed  # B got bass at HP ramp end
-
-        # --- Sequential handoff crossfade ---
-        #
-        # Timeline (mid = halfway point = the "0 mark"):
-        #
-        #   Song A  |══FULL══|══FADE OUT══|░░░░░░░░░░|
-        #   Song B  |░░░░░░░░|░░░░░░░░░░░░|══RISE IN══|
-        #                    ^            ^
-        #              fade starts     0 mark / B enters
-        #
-        # First half  → Song A plays alone at 1.0. Song B is completely silent.
-        # Second half → Song A smoothly fades 1 → 0 (cosine curve, sounds natural).
-        #               Song B smoothly rises 0 → 1 (cosine curve).
-        #
-        # The two tracks only overlap during the second half, and never both
-        # at high volume simultaneously → no clash, clean handoff.
-        #
-        # (mid is computed earlier in the beat-grid lock block)
-        tail  = trans_samples - mid          # length of the actual crossfade region
-
-        # ── Dynamic EQ crossfade ──────────────────────────────────────────
-        # Instead of flat cosine, use frequency-selective fading:
-        # Song A: highs fade first, bass lingers (natural exit)
-        # Song B: bass enters first, highs bloom in (natural entry)
-        a_faded = self._apply_dynamic_eq_fade(a_trans_final, tail, direction="out")
-        b_faded = self._apply_dynamic_eq_fade(b_trans_final, tail, direction="in")
-
-        mixed_transition = a_faded + b_faded
-
-        # --- Bridge beat layer (optional) ---
-        #
-        # The bridge beat sits on top of the A→B crossfade.
-        # Its envelope is a full sine arch — sin(t) for t ∈ [0, π] —
-        # which means it rises from 0, peaks at the midpoint (where both
-        # songs are at equal power), then falls back to 0. This gives the
-        # mix a "DJ drops a loop" feel without competing with either track.
-        #
-        if bridge_beat is not None and len(bridge_beat) > 0:
-            # Tile the beat loop to fill the transition window
-            reps         = trans_samples // len(bridge_beat) + 1
-            beat_tiled   = np.tile(bridge_beat, reps)[:trans_samples]
-            # Bell-curve (sine arch) envelope: 0 → 1 → 0
-            t_bell       = np.linspace(0.0, np.pi, trans_samples, dtype=np.float32)
-            beat_env     = np.sin(t_bell)
-            mixed_transition = mixed_transition + beat_tiled * beat_env * bridge_gain
+        mixed_transition = self._transition_window(
+            a_trans, b_trans, plan, plan.bpm_a, transition_effect, bridge_beat, bridge_gain)
 
         # --- Assemble full output ---
         if full_output:
@@ -1193,88 +1155,49 @@ class DJEngine:
 
         def _orig_to_stretched(t_sec: float, idx: int) -> int:
             """Convert an original-time second offset to a sample index in stretched[idx]."""
-            r = stretch_ratios[idx]
             # time_stretch(rate=r) maps t_orig → t_stretched = t_orig / r
             # r is always ≥ _MIN_STRETCH (0.5) after _safe_ratio — no max guard needed
-            return int(t_sec * sr / r)
+            return int(round(t_sec * sr / _effective_ratio(stretch_ratios[idx])))
 
         # Transition length in samples (always relative to bpm1 after pre-stretch)
         def _trans_samples(plan: "TransitionPlan") -> int:
             return int(plan.transition_bars * 4 * (60.0 / bpm1) * sr)
 
-        # Shared bar-grid parameters (all audio is now at bpm1)
-        bar_samples = max(1, int(round(sr * 60.0 / bpm1 * 4)))
-        half_bar    = bar_samples // 2
+        # Bar length shared by every song (all audio is now at bpm1)
+        bar_samples = sr * 60.0 / bpm1 * 4
 
         # ── Build chain segments ─────────────────────────────────────────
         segments: list = []
+        next_exit = _orig_to_stretched(plans[0].exit_time_a, 0)   # where the song now playing leaves
 
         for i, plan in enumerate(plans):
             audio_a = stretched[i]
             audio_b = stretched[i + 1]
 
-            exit_sample_a  = _orig_to_stretched(plan.exit_time_a, i)
-            entry_sample_b = _orig_to_stretched(plan.entry_time_b, i + 1)
-            exit_sample_a  = max(0, min(exit_sample_a,  len(audio_a) - 1))
+            exit_sample_a  = max(0, min(next_exit, len(audio_a) - 1))
             trans_s        = _trans_samples(plan)
-            entry_sample_b = _clamp_entry_sample(
-                entry_sample_b, len(audio_b), trans_s, sr, f"chain[{i}]")
-            mid            = trans_s // 2
+            # Both cues are bar starts, so B enters on its own bar start and the
+            # bars line up (see the beat-grid lock note in render()).
+            b_start        = _clamp_entry_sample(
+                _orig_to_stretched(plan.entry_time_b, i + 1),
+                len(audio_b), trans_s, sr, bar_samples, f"chain[{i}]")
 
-            # Beat-grid lock
-            phase_a    = exit_sample_a % bar_samples
-            phase_b    = entry_sample_b % bar_samples
-            correction = phase_a - phase_b
-            if correction > half_bar:
-                correction -= bar_samples
-            elif correction < -half_bar:
-                correction += bar_samples
-            if correction:
-                log.info(
-                    "Chain beat-grid lock [%d→%d]: %+d samples (%+.1f ms)",
-                    i + 1, i + 2, correction, correction * 1000.0 / sr,
-                )
-            b_start = max(0, entry_sample_b + correction)
+            if i < len(plans) - 1:
+                next_exit = _orig_to_stretched(plans[i + 1].exit_time_a, i + 1)
+                if next_exit < b_start + trans_s:
+                    # The two plans were made apart: B would leave before it has fully
+                    # come in, and play a stretch twice. Leave room for both overlaps,
+                    # then move the exit forward by whole bars (1 percent of a bar is
+                    # jitter of the beat grid) to where the entry overlap ends or later.
+                    b_start = _clamp_entry_sample(
+                        b_start, len(audio_b), trans_s + _trans_samples(plans[i + 1]),
+                        sr, bar_samples, f"chain[{i}], both overlaps")
+                    bars_on = max(0, math.ceil((b_start + trans_s - next_exit) / bar_samples - 0.01))
+                    next_exit = max(b_start + trans_s, next_exit + int(round(bars_on * bar_samples)))
 
             # Extract windows
             a_trans = _pad_or_trim(audio_a[exit_sample_a : exit_sample_a + trans_s], trans_s)
             b_trans = _pad_or_trim(audio_b[b_start : b_start + trans_s], trans_s)
-
-            # Smart transition effect on Song A's exit window
-            # "stepped" is a crossfade curve, not an exit effect — fall through
-            # to the auto choice rather than dropping the effect entirely.
-            _eff = transition_effect
-            if _eff in ("auto", "stepped"):
-                if plan.harmonic_score >= 0.0 and plan.harmonic_score < 0.35:
-                    _eff = "filter"
-                else:
-                    _eff = "echo"
-            if _eff == "echo":
-                a_trans = _apply_echo_out(a_trans, sr, plan.bpm_a)
-            elif _eff == "filter":
-                a_trans = _apply_filter_sweep(a_trans, sr, direction="out")
-            elif _eff == "reverb":
-                a_trans = _apply_reverb_tail(a_trans, sr)
-
-            # HP ramp on B (remove bass during intro)
-            hp_half        = trans_s // 2
-            b_hp_ramp      = _make_hp_ramp(
-                hp_half, sr,
-                plan.eq.hp_start_hz, plan.eq.hp_end_hz,
-                b_trans[:hp_half],
-            )
-            b_trans_proc   = np.concatenate([b_hp_ramp, b_trans[hp_half:]])
-
-            # Bass swap at midpoint
-            swap_s         = min(
-                int(plan.eq.bass_swap_bar * (trans_s / max(plan.transition_bars, 1))),
-                trans_s,
-            )
-            a_hp_b, a_hp_a = _butter_highpass(plan.eq.bass_crossover_hz, sr)
-            a_trans_final  = np.concatenate([
-                a_trans[:swap_s],
-                _apply_filter(a_trans[swap_s:], a_hp_b, a_hp_a),
-            ])
 
             # ── Transition: stem-blend (Gap 1C) or sequential crossfade ────
             _use_stems = (
@@ -1292,6 +1215,8 @@ class DJEngine:
                     stems_dir_a=stems_dirs[i],
                     stems_dir_b=stems_dirs[i + 1],
                     full_output=False,
+                    bridge_beat=bridge_beats[i],
+                    bridge_gain=bridge_gain,
                 )
                 # Fit to chain's pre-stretched transition window length.
                 # For 2-song chains and same-BPM songs this is a no-op.
@@ -1304,21 +1229,9 @@ class DJEngine:
                     i + 1, i + 2, trans_s,
                 )
             else:
-                # Sequential crossfade (original path)
-                tail   = trans_s - mid
-                a_env  = np.ones(trans_s, dtype=np.float32)
-                a_env[mid:] = np.cos(np.linspace(0.0, np.pi / 2.0, tail, dtype=np.float32))
-                b_env  = np.zeros(trans_s, dtype=np.float32)
-                b_env[mid:] = np.sin(np.linspace(0.0, np.pi / 2.0, tail, dtype=np.float32))
-                mixed = a_trans_final * a_env + b_trans_proc * b_env
-
-            # Bridge beat (optional)
-            bb = bridge_beats[i]
-            if bb is not None and len(bb) > 0:
-                reps       = trans_s // len(bb) + 1
-                beat_tiled = np.tile(bb, reps)[:trans_s]
-                t_bell     = np.linspace(0.0, np.pi, trans_s, dtype=np.float32)
-                mixed      = mixed + beat_tiled * np.sin(t_bell) * bridge_gain
+                # The echo runs at the chain's tempo, not at A's own
+                mixed = self._transition_window(
+                    a_trans, b_trans, plan, bpm1, transition_effect, bridge_beats[i], bridge_gain)
 
             # ── Pre-segment (first song only) ──────────────────────────
             if i == 0:
@@ -1330,11 +1243,7 @@ class DJEngine:
             if i < len(plans) - 1:
                 # Middle song: B's body runs from after its entry transition
                 # to where it needs to exit for the NEXT transition.
-                next_exit_b = _orig_to_stretched(plans[i + 1].exit_time_a, i + 1)
-                body_start  = b_start + trans_s
-                body_end    = min(next_exit_b, len(audio_b))
-                if body_end > body_start:
-                    segments.append(audio_b[body_start : body_end])
+                segments.append(audio_b[b_start + trans_s : next_exit])
             else:
                 # Last song: take everything after the entry transition
                 tail_b = audio_b[b_start + trans_s :]
@@ -1352,31 +1261,6 @@ class DJEngine:
             n, len(result) / sr,
         )
         return result.astype(np.float32)
-
-    # ------------------------------------------------------------------
-    # Convenience: render from two stem paths
-    # ------------------------------------------------------------------
-
-    def render_from_stems(
-        self,
-        vocals_path,         # Path or str
-        instrumentals_path,  # Path or str
-        plan: TransitionPlan,
-    ) -> np.ndarray:
-        """Load two stem files and render a DJ transition between them."""
-        try:
-            import soundfile as sf
-            vocals, _ = sf.read(str(vocals_path), dtype="float32", always_2d=False)
-            instrumentals, _ = sf.read(str(instrumentals_path), dtype="float32", always_2d=False)
-            if vocals.ndim > 1:
-                vocals = vocals.mean(axis=1)
-            if instrumentals.ndim > 1:
-                instrumentals = instrumentals.mean(axis=1)
-        except Exception as e:
-            log.error("Could not load stem files: %s", e)
-            raise
-
-        return self.render(vocals, instrumentals, plan)
 
     # ------------------------------------------------------------------
     # Stem-aware intelligent mixing
@@ -1413,6 +1297,10 @@ class DJEngine:
 
         Falls back to the standard ``render()`` method if stems are missing.
 
+        An "echo", "filter" or "reverb" asked for by name is put on A's vocals,
+        drums and other before their fade; the bass swap stays clean. "auto"
+        adds no effect here, unlike in render().
+
         Parameters
         ----------
         stems_dir_a / stems_dir_b : Path, optional
@@ -1432,6 +1320,7 @@ class DJEngine:
 
         have_stems = any(v is not None for v in stems_a.values()) and \
                      any(v is not None for v in stems_b.values())
+        self.used_stems = have_stems   # the remix task reports the path taken
 
         # ── Fallback: no stems available ──────────────────────────────────
         if not have_stems:
@@ -1444,26 +1333,18 @@ class DJEngine:
                 transition_effect=transition_effect,
             )
 
-        # ── Tempo match track_b ────────────────────────────────────────────
+        # ── Tempo match track_b and pitch shift it to align keys (Gap 1B) ──
         stretch_ratio = plan.tempo_shift_ratio
-        track_b_stretched = _time_stretch(track_b, stretch_ratio)
-
-        # Stretch each stem_b by the same ratio
-        stretched_b: Dict[str, Optional[np.ndarray]] = {}
-        for s, stem in stems_b.items():
-            if stem is not None:
-                stretched_b[s] = _time_stretch(stem, stretch_ratio)
-            else:
-                stretched_b[s] = None
-
-        # ── Pitch shift Song B to align keys (Gap 1B) ─────────────────────
-        ps = plan.suggested_pitch_shift
-        if ps != 0.0 and abs(ps) <= 3:
+        ps = plan.suggested_pitch_shift   # bounded by remix.max_pitch_shift_semitones
+        if ps != 0.0:
             log.info("Applying pitch shift of %+.1f semitones to Song B", ps)
-            track_b_stretched = pitch_shift_audio(track_b_stretched, sr, ps)
-            for s in stretched_b:
-                if stretched_b[s] is not None:
-                    stretched_b[s] = pitch_shift_audio(stretched_b[s], sr, ps)
+        track_b_stretched = _time_stretch(track_b, stretch_ratio, ps)
+
+        # Same ratio and shift for each stem of B
+        stretched_b: Dict[str, Optional[np.ndarray]] = {
+            s: _time_stretch(stem, stretch_ratio, ps) if stem is not None else None
+            for s, stem in stems_b.items()
+        }
 
         # ── Per-stem LUFS normalization (FxNorm-Automix scheme) ───────────
         #
@@ -1517,23 +1398,20 @@ class DJEngine:
                 fade_steps, plan.transition_bars, plan.transition_seconds,
                 max(fade_steps - 1, 1),
             )
-        safe_ratio    = _safe_ratio(plan.tempo_shift_ratio)
-        entry_sample_b = int(plan.entry_time_b * sr / safe_ratio)
+        # Both cues are bar starts, so B enters on its own bar start and the bars
+        # line up (see the beat-grid lock note in render()).
         entry_sample_b = _clamp_entry_sample(
-            entry_sample_b, len(track_b_stretched), trans_samples, sr, "render_stems")
+            int(round(plan.entry_time_b * sr / _effective_ratio(plan.tempo_shift_ratio))),
+            len(track_b_stretched), trans_samples, sr,
+            sr * 60.0 / plan.bpm_a * 4, "render_stems")
         exit_sample_a  = max(0, min(exit_sample_a,  len(track_a) - 1))
 
-        # Beat-grid correction
-        bar_samples = max(1, int(round(sr * 60.0 / plan.bpm_a * 4)))
-        half_bar    = bar_samples // 2
-        phase_a     = exit_sample_a % bar_samples
-        phase_b     = entry_sample_b % bar_samples
-        correction  = phase_a - phase_b
-        if correction > half_bar:
-            correction -= bar_samples
-        elif correction < -half_bar:
-            correction += bar_samples
-        entry_sample_b = max(0, entry_sample_b + correction)
+        # Normalised stems add up to a different level than the song they came
+        # from, and that song plays untouched on the other side of each seam.
+        # Bring both sums to their own song's level over the two bars at the seam.
+        edge = min(int(sr * 60.0 / plan.bpm_a * 8), trans_samples)
+        _match_stem_level(stems_a, track_a, exit_sample_a, edge)
+        _match_stem_level(stretched_b, track_b_stretched, entry_sample_b + trans_samples - edge, edge)
 
         # ── Masking-aware multiband EQ (Hafezi & Reiss 2015 offline variant) ─
         #
@@ -1619,6 +1497,7 @@ class DJEngine:
         transition_mix = np.zeros(trans_samples, dtype=np.float32)
 
         for s in _STEM_NAMES:
+            effect = transition_effect if s != "bass" else "none"
             stem_a_full = stems_a.get(s)
             stem_b_full = stretched_b.get(s)
             sim = similarities[s]
@@ -1685,10 +1564,10 @@ class DJEngine:
                     # Tile the loop to fill trans_samples
                     reps  = int(np.ceil(trans_samples / max(len(loop), 1)))
                     tiled = np.tile(loop, reps)[:trans_samples]
-                    a_contrib = tiled * fade_out
+                    a_contrib = _apply_exit_effect(tiled, sr, plan.bpm_a, effect) * fade_out
                 elif len(a_slice) > 0:
                     padded    = _pad_or_trim(a_slice, trans_samples)
-                    a_contrib = padded * fade_out
+                    a_contrib = _apply_exit_effect(padded, sr, plan.bpm_a, effect) * fade_out
                 else:
                     a_contrib = np.zeros(trans_samples, dtype=np.float32)
 
@@ -1713,14 +1592,14 @@ class DJEngine:
 
         # ── Normalise transition window (stem sum + bridge beat can clip) ──
         # Must run AFTER the bridge-beat layer: normalizing first let the
-        # bridge beat push an already-normalized window back past 1.0.
-        peak = float(np.abs(transition_mix).max())
-        if peak > 1.0:
-            transition_mix /= peak
+        # bridge beat push an already-normalized window back past 1.0. A full
+        # mix is normalised as a whole below; scaling the window alone would
+        # open a step at both seams.
+        if not full_output:
+            peak = float(np.abs(transition_mix).max())
+            return transition_mix / peak if peak > 1.0 else transition_mix
 
         # ── Assemble full output ───────────────────────────────────────────
-        if not full_output:
-            return transition_mix
 
         # Pre-transition: Song A from start to exit point
         pre_a = track_a[:exit_sample_a] if len(track_a) > exit_sample_a else track_a
@@ -1752,10 +1631,11 @@ class DJEngine:
 
         mix = np.concatenate([pre_a, transition_mix, post_b]).astype(np.float32)
 
-        # Final normalise
+        # Final normalise to -1 dBFS, like render() and render_chain(). At 0 dBFS
+        # the mastering report counted the peaks as clipping and failed the mix.
         peak = float(np.abs(mix).max())
-        if peak > 1.0:
-            mix /= peak
+        if peak > 0.891:
+            mix *= 0.891 / peak
 
         log.info(
             "render_stem_blend complete: %.1f s  (pre=%.1fs trans=%.1fs post=%.1fs)  "
@@ -1791,6 +1671,28 @@ def _seam_blend(from_sig: np.ndarray, to_sig: np.ndarray) -> np.ndarray:
     return (from_sig * (1.0 - t) + to_sig * t).astype(np.float32)
 
 
+def _match_stem_level(
+    stems: Dict[str, Optional[np.ndarray]], song: np.ndarray, start: int, length: int,
+) -> None:
+    """Scale `stems` in place so their sum is as loud as `song` over one stretch.
+
+    Needs all four stems: fewer never add up to the song.
+    """
+    if any(stems.get(s) is None for s in _STEM_NAMES):
+        return
+    start = max(0, start)
+    ref = song[start : start + length]
+    if len(ref) == 0:
+        return
+    total = sum(_pad_or_trim(stems[s][start : start + length], len(ref)) for s in _STEM_NAMES)
+    level_song, level_sum = float(np.sqrt(np.mean(ref ** 2))), float(np.sqrt(np.mean(total ** 2)))
+    if min(level_song, level_sum) < 1e-5:   # silence says nothing about the level
+        return
+    gain = min(level_song / level_sum, 4.0)   # never lift a near silent stretch by much
+    for s in _STEM_NAMES:
+        stems[s] = stems[s] * gain
+
+
 def _pad_or_trim(audio: np.ndarray, target_samples: int) -> np.ndarray:
     """Pad with zeros or trim to exactly target_samples."""
     n = len(audio)
@@ -1799,36 +1701,3 @@ def _pad_or_trim(audio: np.ndarray, target_samples: int) -> np.ndarray:
     if n < target_samples:
         return np.concatenate([audio, np.zeros(target_samples - n, dtype=audio.dtype)])
     return audio[:target_samples]
-
-
-def _fade_envelope(
-    total_samples: int,
-    direction: str,       # "in" or "out"
-    start_bar: int,
-    end_bar: int,
-    total_bars: int,
-) -> np.ndarray:
-    """
-    Build a linear fade envelope.
-
-    direction="in":  samples before start_bar = 0, samples after end_bar = 1
-    direction="out": samples before start_bar = 1, samples after end_bar = 0
-    """
-    env = np.ones(total_samples, dtype=np.float32)
-
-    start_sample = int(start_bar / total_bars * total_samples)
-    end_sample   = int(end_bar   / total_bars * total_samples)
-    end_sample   = max(end_sample, start_sample + 1)
-
-    ramp = np.linspace(0.0, 1.0, end_sample - start_sample)
-
-    if direction == "in":
-        env[:start_sample]       = 0.0
-        env[start_sample:end_sample] = ramp
-        env[end_sample:]         = 1.0
-    else:  # "out"
-        env[:start_sample]       = 1.0
-        env[start_sample:end_sample] = 1.0 - ramp
-        env[end_sample:]         = 0.0
-
-    return env

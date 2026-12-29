@@ -16,18 +16,20 @@ POST /library/initialize                   — one-shot pipeline
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
 from scripts.api import jobs as job_store
 from scripts.api.auth import require_operator
 from scripts.api.routers._helpers import _check_job_cap, _require_song, _song_info, _stem_file
+from scripts.api.routers.events import emit_library_changed
 from scripts.api.routers.stems import _stem_split_enabled
 from scripts.api.schemas import (
     DeleteBatchRequest,
     InitializeLibraryRequest,
     JobResponse,
     JobType,
+    KeyProfile,
     LibraryListResponse,
     LibraryStats,
     MixStorageResponse,
@@ -52,6 +54,7 @@ def list_library(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=5000),
     search: Optional[str] = Query(None, description="Filter by name (case-insensitive substring)"),
+    sizes: bool = Query(True, description="False skips the walk over every file; the sizes come back null"),
 ):
     all_dirs = sorted(
         (d for d in LIBRARY_DIR.iterdir() if d.is_dir()),
@@ -65,12 +68,13 @@ def list_library(
     page_dirs = all_dirs[(page - 1) * per_page : page * per_page]
     songs = [_song_info(d) for d in page_dirs]
 
-    total_bytes = sum(
-        f.stat().st_size
-        for d in LIBRARY_DIR.iterdir() if d.is_dir()
-        for f in d.rglob("*") if f.is_file()
-    )
-    total_gb = total_bytes / 1_073_741_824
+    total_gb: Optional[float] = None
+    if sizes:
+        total_gb = sum(
+            f.stat().st_size
+            for d in LIBRARY_DIR.iterdir() if d.is_dir()
+            for f in d.rglob("*") if f.is_file()
+        ) / 1_073_741_824
 
     try:
         from scripts.core.config import cfg
@@ -85,9 +89,9 @@ def list_library(
 
     stats = LibraryStats(
         total_songs=total,
-        total_size_gb=round(total_gb, 2),
+        total_size_gb=round(total_gb, 2) if total_gb is not None else None,
         cap_gb=cap_gb,
-        within_cap=total_gb <= cap_gb,
+        within_cap=total_gb <= cap_gb if total_gb is not None else None,
         songs_with_stems=songs_with_stems,
     )
     return LibraryListResponse(stats=stats, songs=songs)
@@ -169,7 +173,7 @@ def processing_status():
     dependencies=[Depends(require_operator)],
 )
 def analyze_missing(
-    key_profile: str = Query(
+    key_profile: KeyProfile = Query(
         "auto",
         description="Tonal profile for key detection: 'ks', 'edma', 'edmm', or 'auto'",
     ),
@@ -222,7 +226,6 @@ def storage_status():
         songs_stems_only=len(songs) - with_raw,
         prune_on_download=cfg.library.prune_on_download,
         keep_raw_after_separation=cfg.library.keep_raw_after_separation,
-        auto_evict_on_download=cfg.library.auto_evict_on_download,
     )
 
 
@@ -232,9 +235,11 @@ def storage_status():
     tags=["library", "storage"],
     dependencies=[Depends(require_operator)],
 )
-def storage_prune():
+def storage_prune(
+    dry_run: bool = Query(True, description="Preview without deleting — defaults True for safety"),
+):
     """
-    Delete full.wav AND full_enhanced.wav for every song that already has
+    Preview, or with ``dry_run=false`` do, the following: delete full.wav AND full_enhanced.wav for every song that already has
     all 4 stems — both are redundant once stems exist. Synchronous: it's
     just file deletes, fast even across a large library.
 
@@ -266,19 +271,21 @@ def storage_prune():
         if entry.has_full_wav:
             full_wav = song_dir_path / "full.wav"
             size = full_wav.stat().st_size if full_wav.exists() else 0
-            if mgr.prune_raw(entry.name, force=False):
+            if mgr.prune_raw(entry.name, force=False, dry_run=dry_run):
                 pruned.append(entry.name)
                 freed_bytes += size
 
         enhanced_wav = song_dir_path / "full_enhanced.wav"
         if enhanced_wav.exists():
             size = enhanced_wav.stat().st_size
-            if mgr.prune_enhanced(entry.name, force=False):
+            if mgr.prune_enhanced(entry.name, force=False, dry_run=dry_run):
                 if entry.name not in pruned:
                     pruned.append(entry.name)
                 freed_bytes += size
 
-    return StoragePruneResponse(pruned=pruned, freed_mb=round(freed_bytes / 1_048_576, 1))
+    return StoragePruneResponse(
+        pruned=pruned, freed_mb=round(freed_bytes / 1_048_576, 1), dry_run=dry_run,
+    )
 
 
 @router.post(
@@ -361,7 +368,7 @@ def get_song(name: str):
 
 
 @router.delete("/library/{name}", tags=["library"], dependencies=[Depends(require_operator)])
-def delete_song(name: str):
+def delete_song(name: str, background: BackgroundTasks = None):
     import shutil
 
     from scripts.core.library import get_library_manager
@@ -373,11 +380,13 @@ def delete_song(name: str):
     # total_songs count and corrupting evict_lru()'s LRU ordering, since
     # both read from this same index rather than scanning LIBRARY_DIR live.
     get_library_manager().unregister(name)
+    if background is not None:   # None when called outside a request
+        background.add_task(emit_library_changed)
     return {"deleted": name}
 
 
 @router.post("/library/delete-batch", tags=["library"], dependencies=[Depends(require_operator)])
-def delete_songs_batch(req: DeleteBatchRequest):
+def delete_songs_batch(req: DeleteBatchRequest, background: BackgroundTasks = None):
     """
     Delete multiple songs in one call — the bulk-delete counterpart to
     DELETE /library/{name}. Backs the "Scan for broken songs" results panel
@@ -405,6 +414,8 @@ def delete_songs_batch(req: DeleteBatchRequest):
             # exception leaks filesystem paths and internals to the client.
             _log.warning(f"bulk delete failed for '{name}': {e}")
             failed.append({"name": name, "error": "deletion failed"})
+    if deleted and background is not None:
+        background.add_task(emit_library_changed)
     return {"deleted": deleted, "failed": failed}
 
 
@@ -496,7 +507,10 @@ def stream_output(session_id: str, filename: str):
         raise HTTPException(status_code=400, detail="Invalid path component.")
     if not path.exists():
         raise HTTPException(status_code=404, detail="Output not found")
-    return FileResponse(str(path), media_type="audio/wav", filename=safe_filename)
+    # Mixes are .wav; CREDITS.txt and manifest.json sit beside them and take
+    # their own type from the suffix.
+    media_type = "audio/wav" if path.suffix.lower() == ".wav" else None
+    return FileResponse(str(path), media_type=media_type, filename=safe_filename)
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +531,7 @@ def calibrate_stem_lufs():
     Iterates every song that has Demucs stems, measures integrated LUFS for
     each stem type (drums / bass / vocals / other), and writes the per-type
     means to ``data/stem_lufs_targets.json``.  Subsequent remix calls will use
-    these corpus-derived targets instead of the flat -20 LUFS fallback.
+    these corpus-derived targets instead of the fixed per stem fallbacks.
 
     Run this once after initial library setup, or after adding many new tracks.
     Returns a job_id for SSE tracking.
@@ -600,8 +614,11 @@ def export_cues(
         except Exception:
             pass  # fall through to defaults
 
-    # Cue points = phrase boundaries, or [0.0] if none
-    cue_points = phrase_boundaries if phrase_boundaries else [0.0]
+    # Every boundary goes out as a memory cue. A deck has 8 hot cues, so those
+    # are spread over the whole song instead of filling up in the first minutes.
+    cue_points = phrase_boundaries or [0.0]
+    if len(cue_points) > 8:
+        cue_points = [cue_points[round(i * (len(cue_points) - 1) / 7)] for i in range(8)]
 
     try:
         from scripts.core.cue_export import export_cues as _export_cues

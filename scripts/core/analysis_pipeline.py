@@ -28,55 +28,9 @@ _log = get_logger(__name__)
 ProgressCB = Optional[Callable[[float, str], None]]
 
 
-_STEM_NAMES = ("vocals", "drums", "bass", "other")
-
-
-def _load_song_audio(song: str, sr: int, duration: float):
-    """
-    Load mono audio for a library song, mono-mixed down to `sr`.
-
-    Prefers full.wav, but falls back to summing whatever Demucs stems are
-    present. This matters because prune_on_download (default True) deletes
-    full.wav right after stems are produced — so for most songs in the
-    library, full.wav simply doesn't exist anymore. Without this fallback,
-    every analysis call on an already-pruned song silently fails, which is
-    exactly what was happening to /compatibility: it has no way to redo
-    analysis, so it fell straight through to the external metadata API
-    (which returns all-defaults with no API key configured), producing a
-    compatibility score built entirely out of zeros that *looked* real.
-
-    Raises FileNotFoundError if neither full.wav nor any stem exists.
-    """
-    import librosa
-
-    d = song_dir(song)
-    full_wav = d / "full.wav"
-    if full_wav.exists():
-        audio, _ = librosa.load(str(full_wav), sr=sr, mono=True, duration=duration)
-        return audio
-
-    mix = None
-    for stem in _STEM_NAMES:
-        for ext in (".flac", ".wav"):
-            p = d / f"{stem}{ext}"
-            if p.exists():
-                stem_audio, _ = librosa.load(str(p), sr=sr, mono=True, duration=duration)
-                mix = stem_audio if mix is None else _add_clipped(mix, stem_audio)
-                break
-
-    if mix is None:
-        raise FileNotFoundError(f"Song not in library (no full.wav or stems): {song}")
-    return mix
-
-
-def _add_clipped(a, b):
-    """Sum two audio arrays of possibly different length, padding the shorter."""
-    import numpy as np
-    n = max(len(a), len(b))
-    out = np.zeros(n, dtype="float32")
-    out[: len(a)] += a
-    out[: len(b)] += b
-    return out
+# Genre, tempo, key and energy come from the first two minutes, which keeps an
+# analysis short. Length and phrase boundaries come from the whole file.
+_ANALYSIS_SECONDS = 120.0
 
 
 def has_analysis(song_d) -> bool:
@@ -121,15 +75,21 @@ def run_song_analysis(
     results to meta.json and analysis.json. Returns the same result dict
     shape POST /analyze has always returned.
 
-    Works whether or not full.wav still exists — falls back to summing
-    Demucs stems (see _load_song_audio) since prune_on_download removes
-    full.wav by default right after stems are produced. Raises
-    FileNotFoundError only if the song has neither full.wav nor any stems
+    Reads the same source a render does (audio_source.load_source_audio):
+    full.wav, then full_enhanced.wav, then the sum of the Demucs stems, since
+    prune_on_download removes full.wav by default right after stems are
+    produced. Raises FileNotFoundError only if the song has none of them
     (i.e. it isn't really in the library — call this after a download/stem
     job has completed).
+
+    When meta.json or analysis.json cannot be written (a read-only library)
+    the result carries the reason under ``save_error``: the caller decides
+    whether an analysis that will be forgotten is a failure.
     """
-    from scripts.core.dj_analysis import analyze_structure
+    from scripts.core.audio_source import load_source_audio
+    from scripts.core.dj_analysis import analyze_structure, find_phrase_boundaries
     from scripts.core.genre import detect_genre
+    from scripts.core.recommend import _load_cache
 
     def _progress(frac: float, msg: str) -> None:
         if progress_cb:
@@ -138,7 +98,9 @@ def run_song_analysis(
     _progress(0.1, "Loading audio…")
 
     sr = 44100
-    audio = _load_song_audio(song, sr=sr, duration=120.0)
+    full, _ = load_source_audio(song, sr=sr)
+    duration = round(len(full) / sr, 1)
+    audio = full[: int(_ANALYSIS_SECONDS * sr)]
 
     _progress(0.4, "Detecting genre…")
     genre = detect_genre(audio, sr)
@@ -146,20 +108,19 @@ def run_song_analysis(
     _progress(0.7, "Analysing structure…")
     struct = analyze_structure(audio, sr, key_profile=key_profile, stems_dir=song_dir(song))
 
-    # ── Persist BPM + genre to meta.json cache for the recommendation engine ──
-    try:
-        from scripts.core.recommend import write_meta_cache
-        write_meta_cache(song_dir(song), bpm=struct.bpm, genre=genre.genre)
-    except Exception:
-        pass  # Non-critical — recommendation engine will fall back to quick BPM
+    # Phrase boundaries past the analysed window need the whole song's beats
+    if len(full) > len(audio):
+        phrase_boundaries = find_phrase_boundaries(full, sr)
+    else:
+        phrase_boundaries = struct.phrase_boundaries
+    del full
 
     # ── Persist full music intelligence fields to meta.json for RAG index ──
+    save_error = ""
     try:
         import json as _json
         _meta_path = song_dir(song) / "meta.json"
-        _meta = {}
-        if _meta_path.exists():
-            _meta = _json.loads(_meta_path.read_text())
+        _meta = _load_cache(song_dir(song))
         # SongStructure has no beat_strength / tempo_stability / chroma_vector
         # fields; take them from the structure when set, else from its
         # music_vector (whose chroma_vector is the mean chroma_cqt). A chroma
@@ -188,28 +149,33 @@ def run_song_analysis(
             "vocal_voiced_fraction": round(struct.vocal_voiced_fraction, 4) if getattr(struct, "vocal_voiced_fraction", 0.0) else None,
             "spectral_centroid_hz":  round(struct.spectral_centroid_hz, 1) if hasattr(struct, "spectral_centroid_hz") else None,
             "chroma_vector":         _chroma,
+            "duration":              duration,
+            "drop_position":         round(struct.drop_position, 1)  if struct.drop_position is not None else None,
         })
         _meta = {k: v for k, v in _meta.items() if v is not None}
         _meta_path.write_text(_json.dumps(_meta))
-    except Exception:
-        pass
+    except Exception as exc:
+        save_error = f"meta.json: {exc}"
+        _log.warning(f"Failed to write meta.json for '{song}': {exc}")
 
     # ── Persist analysis.json for cue_export.py / export-cues route ───────────
     try:
         import json as _json
-        phrase_boundaries = [
-            round(s.start_time, 2) for s in struct.sections
-        ] if getattr(struct, "sections", None) else []
         analysis_doc = {
             "bpm":                round(struct.bpm, 1),
-            "phrase_boundaries":  phrase_boundaries,
-            "duration":           round(struct.duration, 1),
+            "phrase_boundaries":  [round(float(t), 2) for t in phrase_boundaries],
+            "sections":           [
+                {"type": s.type, "start_time": round(s.start_time, 2), "end_time": round(s.end_time, 2)}
+                for s in struct.sections
+            ],
+            "duration":           duration,
             "key":                struct.key_name,
             "camelot":            struct.camelot,
         }
         (song_dir(song) / "analysis.json").write_text(_json.dumps(analysis_doc))
     except Exception as exc:
-        _log.warning(f"Failed to write analysis.json for '{song}' (non-critical): {exc}")
+        save_error = save_error or f"analysis.json: {exc}"
+        _log.warning(f"Failed to write analysis.json for '{song}': {exc}")
 
     # ── Upsert into RAG music index ────────────────────────────────────────
     try:
@@ -225,7 +191,7 @@ def run_song_analysis(
         "runner_up":  genre.runner_up,
         "bpm":        round(struct.bpm, 1),
         "total_bars": struct.total_bars,
-        "duration":   round(struct.duration, 1),
+        "duration":   duration,
         "sections":   [
             {
                 "type":       s.type,
@@ -237,6 +203,9 @@ def run_song_analysis(
             for s in struct.sections
         ],
     }
+
+    if save_error:
+        result["save_error"] = save_error
 
     if struct.key_name:
         result["key"]              = struct.key_name

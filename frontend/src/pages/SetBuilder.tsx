@@ -37,7 +37,7 @@ import {
   GripVertical,
   ArrowRight,
 } from 'lucide-react'
-import { libraryApi, remixApi, setlistApi } from '@/lib/api'
+import { libraryApi, remixApi, setlistApi, errorText } from '@/lib/api'
 import { useAppStore } from '@/stores/appStore'
 import { RemixControls } from '@/components/RemixControls'
 import { type RemixOptions, REMIX_DEFAULTS } from '@/components/remixOptions'
@@ -155,6 +155,19 @@ function SetRow({ entry, index, onRemove }: SetRowProps) {
   )
 }
 
+// The API's limit for one chain (scripts/api/schemas.py::DJChainRequest).
+const MAX_CHAIN = 8
+const TOO_LONG = `One chain takes at most ${MAX_CHAIN} tracks. Remove some, or render the set in parts.`
+
+function EmptyLibrary() {
+  return (
+    <>
+      Library is empty. Run <code>./start.sh scan &lt;folder&gt;</code> to import a folder of your music,
+      or add one song with <code>.venv/bin/remixmate add &lt;file&gt;</code>.
+    </>
+  )
+}
+
 export default function SetBuilder() {
   const navigate = useNavigate()
   const [set, setSet]           = useState<SetEntry[]>([])
@@ -247,20 +260,19 @@ export default function SetBuilder() {
         })
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Auto-sequence failed')
+      setError(errorText(e, 'Auto-sequence failed'))
     } finally {
       setOptimizing(false)
     }
   }
 
   async function launchChain() {
-    if (set.length < 2 || submitting) return
+    if (set.length < 2 || set.length > MAX_CHAIN || submitting) return
     setError(null)
     setSubmitting(true)
     try {
       const res = await remixApi.chain(set.map((e) => e.name), {
         transition_bars:       chainOpts.transition_bars,
-        preset:                chainOpts.preset,
         transition_effect:     chainOpts.transition_effect,
         bridge_beat_mode:      chainOpts.bridge_beat_mode,
         bridge_beat_genre:     chainOpts.bridge_beat_genre,
@@ -268,12 +280,13 @@ export default function SetBuilder() {
       })
       setChainJobId(res.job_id)
       upsertJob({
-        job_id: res.job_id, status: 'PENDING', type: 'dj_chain',
+        job_id: res.job_id, status: 'PENDING', type: 'dj_remix',
         progress: 0, message: `Chaining ${set.length} tracks…`,
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        meta: { songs: set.map((e) => e.name) },
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Chain remix failed')
+      setError(errorText(e, 'Chain remix failed'))
     } finally {
       setSubmitting(false)
     }
@@ -304,7 +317,12 @@ export default function SetBuilder() {
             >
               <Settings size={13} /> Settings
             </button>
-            <button className="sb-btn sb-btn--primary" disabled={submitting} onClick={launchChain}>
+            <button
+              className="sb-btn sb-btn--primary"
+              disabled={submitting || set.length > MAX_CHAIN}
+              title={set.length > MAX_CHAIN ? TOO_LONG : undefined}
+              onClick={launchChain}
+            >
               {submitting ? <Loader2 size={13} className="sb-spin" /> : <GitBranch size={13} />}
               Chain remix ({set.length} tracks)
             </button>
@@ -339,14 +357,16 @@ export default function SetBuilder() {
               <div className="sb-pool__empty">
                 <ListMusic size={22} strokeWidth={0.9} />
                 <span className="text-muted">
-                  {songs.length === 0 ? 'Library is empty. Run ./start.sh scan <folder> to import your music' : 'All available songs are already in the set'}
+                  {songs.length === 0 ? <EmptyLibrary /> : 'All available songs are already in the set'}
                 </span>
-                <button
-                  className="sb-empty-action sb-empty-action--small"
-                  onClick={() => navigate(songs.length === 0 ? '/operations' : '/library-atlas')}
-                >
-                  {songs.length === 0 ? 'Add songs in Operations' : 'Browse Library Atlas'} <ArrowRight size={12} />
-                </button>
+                {songs.length > 0 && (
+                  <button
+                    className="sb-empty-action sb-empty-action--small"
+                    onClick={() => navigate('/library-atlas')}
+                  >
+                    Browse Library Atlas <ArrowRight size={12} />
+                  </button>
+                )}
               </div>
             ) : (
               poolSongs.map((song) => (
@@ -389,9 +409,11 @@ export default function SetBuilder() {
               <ListMusic size={36} strokeWidth={0.75} />
               <p className="font-display" style={{ fontSize: 'var(--text-xl)' }}>Your set is empty</p>
               <p className="text-muted" style={{ fontSize: 'var(--text-sm)' }}>Add tracks from the pool or browse the library first.</p>
-              <button className="sb-empty-action" onClick={() => navigate(songs.length === 0 ? '/operations' : '/library-atlas')}>
-                {songs.length === 0 ? 'Add songs in Operations' : 'Browse Library Atlas'} <ArrowRight size={13} />
-              </button>
+              {songs.length > 0 && (
+                <button className="sb-empty-action" onClick={() => navigate('/library-atlas')}>
+                  Browse Library Atlas <ArrowRight size={13} />
+                </button>
+              )}
             </div>
           ) : (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
@@ -410,6 +432,7 @@ export default function SetBuilder() {
             </DndContext>
           )}
 
+          {set.length > MAX_CHAIN && <div className="sb-error" role="status">{TOO_LONG}</div>}
           {error && <div className="sb-error">{error}</div>}
 
           {chainJob && (

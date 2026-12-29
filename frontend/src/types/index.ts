@@ -4,7 +4,7 @@
    ============================================================ */
 
 // --- Feedback telemetry (SELF_IMPROVING_DJ_RESEARCH.md §3, Stage A) ---
-// Mirrors scripts/api/schemas.py's FeedbackEventType / FeedbackSummaryResponse.
+// Mirrors scripts/api/schemas.py's FeedbackEventType.
 
 export type FeedbackEventType =
   | 'play_start'
@@ -15,15 +15,6 @@ export type FeedbackEventType =
   | 'rerender'
   | 'thumbs_up'
   | 'thumbs_down'
-
-export interface FeedbackSummaryResponse {
-  total_events: number
-  by_event_type: Record<string, number>
-  by_song: Record<string, Record<string, number>>
-  by_song_pair: Record<string, Record<string, number>>
-  oldest_event_at: number | null
-  newest_event_at: number | null
-}
 
 // --- Job types ---
 
@@ -68,13 +59,6 @@ export interface BrokenSong {
   reasons: string[]
 }
 
-export interface LibraryStats {
-  total_songs: number
-  indexed_songs: number
-  stems_split: number
-  total_size_mb: number
-}
-
 // Matches scripts/api/schemas.py:ProcessingStatusResponse
 export interface ProcessingStatus {
   fully_processed: string[]
@@ -97,12 +81,12 @@ export interface StorageStatus {
   songs_stems_only: number
   prune_on_download: boolean
   keep_raw_after_separation: boolean
-  auto_evict_on_download: boolean
 }
 
 export interface StoragePruneResult {
   pruned: string[]
   freed_mb: number
+  dry_run: boolean
 }
 
 export interface StorageEvictResult {
@@ -113,16 +97,6 @@ export interface StorageEvictResult {
 }
 
 // --- Analysis ---
-
-export interface TransitionPlan {
-  exit_bar_a: number
-  entry_bar_b: number
-  transition_bars: number
-  stretch_ratio: number
-  exit_time_a?: number      // seconds in Song A's timeline
-  entry_time_b?: number     // seconds in Song B's timeline
-  key_compatible?: boolean
-}
 
 export interface CompatMatch {
   name: string
@@ -143,55 +117,6 @@ export interface CompatMatchesResponse {
   skipped_unanalyzed: number
 }
 
-// GET /analysis/v1/{name}/structure — DJ_ENGINE_IMPROVEMENT_PLAN.md §3.1.
-// Mirrors scripts/api/schemas.py's StructureV1Response; bump the endpoint
-// path (v2) rather than changing this shape in place if it ever diverges.
-export interface BeatInfo {
-  index: number
-  time: number         // seconds
-  bar: number           // 0-based
-  beat_in_bar: number   // 1–4
-}
-
-export interface SectionInfo {
-  type: string          // "intro" | "verse" | "chorus" | "drop" | "break" | "outro" | "build"
-  start_bar: number
-  end_bar: number       // exclusive
-  start_time: number
-  end_time: number
-  avg_energy: number    // 0–1
-  avg_spectral: number  // 0–1
-  key_name: string      // "" = not confidently detected for this phrase
-  mode: string
-  camelot: string
-  key_confidence: number
-}
-
-export interface KeySegmentInfo {
-  start_time: number
-  key_name: string
-  mode: string
-  camelot: string
-  confidence: number
-}
-
-export interface StructureV1Response {
-  version: string
-  song: string
-  bpm: number
-  duration: number
-  total_bars: number
-  key_name: string
-  mode: string
-  camelot: string
-  key_confidence: number
-  bars: [number, number][]   // (start_s, end_s) per bar
-  beats: BeatInfo[]
-  sections: SectionInfo[]
-  key_segments: KeySegmentInfo[]
-  downbeat_times: number[]
-}
-
 export interface CompatibilityResult {
   song_a: string
   song_b: string
@@ -209,7 +134,6 @@ export interface CompatibilityResult {
   camelot_b?: string
   genre_a?: string
   genre_b?: string
-  transition_plan?: TransitionPlan
 }
 
 export interface Recommendation {
@@ -250,11 +174,7 @@ export interface CrateSearchResult {
 export interface DJRemixRequest {
   song_a: string
   song_b: string
-  transition_duration?: number
   transition_bars?: number
-  effects?: string[]
-  target_bpm?: number
-  preset?: string
   transition_effect?: string
   bridge_beat_mode?: string
   bridge_beat_genre?: string
@@ -264,9 +184,8 @@ export interface DJRemixRequest {
 export interface DJPreviewRequest {
   song_a: string
   song_b: string
-  transition_duration?: number
   transition_bars?: number
-  preset?: string
+  transition_effect?: string
 }
 
 // --- Crates ---
@@ -297,9 +216,9 @@ export interface SSEEvent<T = unknown> {
 }
 
 export interface HeartbeatData {
-  uptime_seconds: number
+  uptime_seconds?: number
   active_jobs: number
-  api_version: string
+  clients: number
   machine_profile?: MachineProfile
 }
 

@@ -201,7 +201,7 @@ function HeartbeatWidget() {
   )
 
   function formatUptime(s: number): string {
-    if (s === 0) return 'unknown'
+    if (!(s > 0)) return 'unknown'
     const h = Math.floor(s / 3600)
     const m = Math.floor((s % 3600) / 60)
     return h > 0 ? `${h}h ${m}m` : `${m}m`
@@ -243,9 +243,9 @@ export default function MissionControl() {
     refetchInterval: 10_000,
   })
 
-  const { data: librarySongs, isLoading: statsLoading } = useQuery({
-    queryKey: ['library-stats'],
-    queryFn: libraryApi.list,
+  const { data: songCount = 0, isLoading: statsLoading } = useQuery({
+    queryKey: ['library-count'],
+    queryFn: libraryApi.count,
     refetchInterval: 30_000,
   })
 
@@ -259,12 +259,10 @@ export default function MissionControl() {
   })
 
   // Hydrate jobs into store on first load (effect — never set state during render)
-  const setJobs = useAppStore((s) => s.setJobs)
+  const mergeJobs = useAppStore((s) => s.mergeJobs)
   useEffect(() => {
-    if (jobs) setJobs(jobs)
-  }, [jobs, setJobs])
-
-  const songCount = librarySongs?.length ?? 0
+    if (jobs) mergeJobs(jobs)
+  }, [jobs, mergeJobs])
 
   return (
     <div className="mc-page">

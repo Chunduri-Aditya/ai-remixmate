@@ -19,6 +19,7 @@ still have ``full.wav``.
 from __future__ import annotations
 
 import logging
+import warnings
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -100,6 +101,26 @@ def purge_unusable_songs(dry_run: bool = True) -> List[str]:
     return names
 
 
+def decode_song_file(path: Path, sr: int = 44100) -> np.ndarray:
+    """A user's own audio file as mono float32 at `sr`.
+
+    Raises ValueError with a sentence for the user when the file is not audio or
+    has nothing to hear in it (peak under -80 dBFS).
+    """
+    import librosa
+
+    try:
+        with warnings.catch_warnings():   # librosa warns when it tries its second decoder
+            warnings.simplefilter("ignore")
+            audio, _ = librosa.load(str(path), sr=sr, mono=True)
+    except Exception as exc:   # every decoder brings its own error type
+        log.debug("could not decode %s: %r", path, exc)
+        raise ValueError(f"{path} could not be read as an audio file") from exc
+    if not float(np.abs(audio).max(initial=0.0)) >= 1e-4:
+        raise ValueError(f"{path} is silent, there is nothing to mix")
+    return audio.astype(np.float32)
+
+
 def load_source_audio(
     song_name: str,
     sr: Optional[int] = 44100,
@@ -151,3 +172,24 @@ def load_source_audio(
         mix = mix / peak
     log.info("Reconstructed source for %r from %d stem(s)", song_name, len(stems))
     return mix.astype(np.float32), out_sr
+
+
+def load_clip(
+    song_name: str,
+    stem: str = "full",
+    offset: float = 0.0,
+    duration: Optional[float] = None,
+) -> Tuple[np.ndarray, int]:
+    """
+    Load part of one stem, or of the whole song when ``stem`` is "full" or the
+    song has no such stem. Mono, at the file's own sample rate.
+    """
+    import librosa
+
+    path = next((p for p in stem_files(song_name) if p.stem == stem), None)
+    if path is not None:
+        audio, sr = librosa.load(str(path), sr=None, mono=True, offset=offset, duration=duration)
+        return audio.astype(np.float32), int(sr)
+    end = None if duration is None else offset + duration
+    audio, sr = load_source_audio(song_name, sr=None, duration=end)
+    return audio[int(offset * sr):], sr

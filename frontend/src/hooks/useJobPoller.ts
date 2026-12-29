@@ -20,15 +20,10 @@ export function useJobPoller(enabled = true) {
 
     async function poll() {
       try {
-        const jobs = await jobsApi.list()
-        // Merge by id: /jobs returns only the newest page, so replacing the
-        // store would drop every entry that fell outside it.
-        useAppStore.setState((s) => ({
-          jobs: { ...s.jobs, ...Object.fromEntries(jobs.map((j) => [j.job_id, j])) },
-        }))
+        useAppStore.getState().mergeJobs(await jobsApi.list())
         setApiHealth('ok')
       } catch {
-        setApiHealth('degraded')
+        setApiHealth('down')
       }
     }
 

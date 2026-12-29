@@ -250,7 +250,8 @@ class TestSweepMarksJob:
         _sr = 8000
         struct = SimpleNamespace(bpm=120.0, camelot="8A")
         plan = SimpleNamespace(transition_bars=8, harmonic_score=0.5, exit_bar_a=4,
-                               entry_bar_b=1, tempo_shift_ratio=1.0)
+                               entry_bar_b=1, tempo_shift_ratio=1.0, transition_seconds=16.0,
+                               exit_time_a=8.0, entry_time_b=2.0)
         fake_eng = SimpleNamespace(
             name="fake",
             analyze=lambda audio, sr_: struct,
@@ -262,7 +263,7 @@ class TestSweepMarksJob:
         monkeypatch.setattr(remix_mod, "_resolve_engine", lambda: fake_eng)
         monkeypatch.setattr(
             remix_mod, "load_source_audio",
-            lambda name, sr=None, mono=True: (np.zeros(sr or 8000, dtype=np.float32), sr or 8000),
+            lambda name, sr=None, mono=True, duration=None: (np.zeros(sr or 8000, dtype=np.float32), sr or 8000),
         )
         import scripts.core.spectral_matching as sm
         monkeypatch.setattr(sm, "apply_spectral_matching", lambda *a, **k: None)

@@ -284,7 +284,7 @@ GENRE_PRESETS: Dict[str, GenrePreset] = {
 class GenreResult:
     """Result of genre detection."""
     genre: str
-    confidence: float               # 0–1
+    confidence: float               # 0–1, 0.5 = tied with the runner-up
     preset: GenrePreset
     features: Dict[str, float]      # raw features for debugging
     runner_up: Optional[str] = None # second-best genre
@@ -313,11 +313,6 @@ def _extract_detection_features(audio: np.ndarray, sr: int = 44100) -> Dict[str,
     zcr = librosa.feature.zero_crossing_rate(y=audio)
     feats["zcr"] = float(np.mean(zcr))
 
-    # --- Low-energy ratio: fraction of frames with RMS < mean RMS ---
-    rms = librosa.feature.rms(y=audio)
-    mean_rms = float(np.mean(rms))
-    feats["low_energy_ratio"] = float(np.mean(rms < mean_rms * 0.5))
-
     # --- Sub-bass energy ratio (0–200 Hz proportion of total energy) ---
     try:
         from scripts.core.gpu import gpu_stft
@@ -330,12 +325,8 @@ def _extract_detection_features(audio: np.ndarray, sr: int = 44100) -> Dict[str,
     sub_energy  = float(np.sum(stft[sub_mask, :]))
     feats["sub_bass_ratio"] = sub_energy / (total_energy + 1e-10)
 
-    # --- Chroma variance (harmonic complexity) ---
-    chroma = librosa.feature.chroma_cqt(y=audio, sr=sr)
-    feats["chroma_variance"] = float(np.var(chroma))
-
     # --- Dynamic range approximation (dB difference P95 – P5 RMS) ---
-    rms_flat = rms.flatten()
+    rms_flat = librosa.feature.rms(y=audio).flatten()
     p95 = float(np.percentile(rms_flat, 95))
     p5  = float(np.percentile(rms_flat, 5))
     feats["dynamic_range_db"] = 20.0 * np.log10((p95 + 1e-10) / (p5 + 1e-10))
@@ -461,19 +452,15 @@ def detect_genre(audio: np.ndarray, sr: int = 44100) -> GenreResult:
     best_genre, best_score = ranked[0]
     runner_up = ranked[1][0] if len(ranked) > 1 else None
 
-    # Normalise confidence so best possible = 1.0
-    max_possible = max(scores.values()) if scores else 1.0
-    confidence = best_score / max_possible if max_possible > 0 else 0.0
+    # The winner's share of the top two scores: 0.5 is a coin flip between them
+    top_two = best_score + (scores[runner_up] if runner_up else 0.0)
+    confidence = best_score / top_two if top_two > 0 else 0.0
 
-    log.info(
-        "Genre: %s (%.0f%%) | runner-up: %s (%.0f%%)",
-        best_genre, confidence * 100,
-        runner_up, (scores.get(runner_up, 0) / max_possible * 100) if runner_up else 0,
-    )
+    log.info("Genre: %s (%.0f%% against %s)", best_genre, confidence * 100, runner_up)
 
     return GenreResult(
         genre=best_genre,
-        confidence=min(1.0, confidence),
+        confidence=confidence,
         preset=GENRE_PRESETS[best_genre],
         features=feats,
         runner_up=runner_up,

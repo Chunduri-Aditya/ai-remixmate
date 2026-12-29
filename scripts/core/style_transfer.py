@@ -47,10 +47,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from scripts.core.audio_source import load_clip
 from scripts.core.audit import log_audit
 from scripts.core.gpu import get_device
 from scripts.core.logging_utils import get_logger
-from scripts.core.paths import OUTPUTS_DIR, song_dir
+from scripts.core.paths import OUTPUTS_DIR
 
 log = get_logger(__name__)
 
@@ -146,37 +147,8 @@ def _load_source_audio(song_name: str, config: StyleTransferConfig) -> Tuple[np.
     Load the source audio for melody extraction.
     Returns (audio_array, sample_rate).
     """
-    import librosa
-
-    d = song_dir(song_name)
-
-    # Determine which file to load
-    if config.source_stem == "full":
-        candidates = [d / "full.wav", d / "full.flac"]
-    else:
-        candidates = [
-            d / f"{config.source_stem}.wav",
-            d / f"{config.source_stem}.flac",
-            d / "full.wav",
-            d / "full.flac",
-        ]
-
-    src_path = next((p for p in candidates if p.exists()), None)
-    if src_path is None:
-        raise FileNotFoundError(
-            f"No audio found for song '{song_name}' (stem='{config.source_stem}'). "
-            f"Checked: {[str(p) for p in candidates]}"
-        )
-
-    log.info(f"[style_transfer] Loading source: {src_path.name}")
-    audio, sr = librosa.load(
-        str(src_path),
-        sr=None,
-        mono=True,
-        offset=config.source_start_sec,
-        duration=config.source_clip_sec,
-    )
-    return audio, sr
+    return load_clip(song_name, config.source_stem,
+                     offset=config.source_start_sec, duration=config.source_clip_sec)
 
 
 def _extract_melody_chroma(audio: np.ndarray, sr: int) -> np.ndarray:

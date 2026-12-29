@@ -9,24 +9,29 @@ interface TransitionTimelineProps {
   result: CompatibilityResult
   durationA?: number    // total duration of Song A in seconds
   durationB?: number    // total duration of Song B in seconds
-  transitionBars?: number // the user's chosen length; overrides the plan's
+  transitionBars: number // the length the page will ask for
+  cues?: TransitionCues  // where a finished render put the transition
 }
 
-export function TransitionTimeline({ result, durationA, durationB, transitionBars }: TransitionTimelineProps) {
-  const plan = result.transition_plan
+/** Seconds in each original song, from a finished preview or mix. */
+export interface TransitionCues {
+  exit_time_a: number
+  entry_time_b: number
+  transition_sec: number
+  tempo_ratio: number
+}
 
+export function TransitionTimeline({ result, durationA, durationB, transitionBars, cues }: TransitionTimelineProps) {
   const tempoRatio = result.bpm_a && result.bpm_b
     ? result.bpm_b / result.bpm_a
     : 1.0
 
-  const transBars = transitionBars ?? plan?.transition_bars ?? 16
-
-  // If we have timing data, compute proportional widths; otherwise use 2:1:2.
+  // To scale once a render has placed the transition; 2:1:2 before that.
   let flexA = 2
   let flexB = 2
-  if (plan && durationA && durationB && plan.exit_time_a !== undefined) {
-    flexA = Math.max(0.5, plan.exit_time_a / (durationA + durationB) * 10)
-    flexB = Math.max(0.5, (durationB - (plan.entry_time_b ?? 0)) / (durationA + durationB) * 10)
+  if (cues && durationA && durationB) {
+    flexA = Math.max(0.5, cues.exit_time_a / (durationA + durationB) * 10)
+    flexB = Math.max(0.5, (durationB - cues.entry_time_b) / (durationA + durationB) * 10)
   }
 
   const isKeyCompatible = (result.key_score ?? 0) >= 0.7
@@ -42,7 +47,7 @@ export function TransitionTimeline({ result, durationA, durationB, transitionBar
         </div>
 
         <div className="tt-crossfade">
-          <span className="tt-xfade-label">{transBars} bars</span>
+          <span className="tt-xfade-label">{transitionBars} bars</span>
         </div>
 
         <div className="tt-zone tt-zone--b" style={{ flex: flexB }}>

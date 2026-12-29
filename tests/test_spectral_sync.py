@@ -125,6 +125,23 @@ class TestApplySpectralSync:
 
 
 @pytest.mark.dj_analysis
+def test_sync_leaves_the_headroom_of_the_mix():
+    """The engine leaves 1 dB of headroom; a boost in the window used to eat it,
+    and the mastering report then failed a clean mix for clipping."""
+    from types import SimpleNamespace
+
+    from scripts.core.spectral_sync import apply_spectral_sync
+    # The loudest moment sits inside the window, in a band the sync raises
+    window = np.concatenate([_tone(330.0, 5.0), _tone(1000.0, 5.0)])
+    mix = np.concatenate([_tone(1000.0, 10.0, 0.1), window, _tone(330.0, 10.0, 0.1)])
+    mix = (mix + _noise(30.0, amp=0.002)) * (0.891 / 0.41)
+    peak_in = float(np.abs(mix).max())
+    out, info = apply_spectral_sync(mix, SR, SimpleNamespace(exit_time_a=10.0, transition_seconds=10.0))
+    assert info is not None and info["max_gain_db"] > 1.0
+    assert float(np.abs(out).max()) <= peak_in + 1e-4
+
+
+@pytest.mark.dj_analysis
 class TestTrajectoryMatching:
     def test_trajectory_prefers_evolving_match(self):
         """Trajectory scoring must reward a window that *evolves* like A's

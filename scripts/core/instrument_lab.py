@@ -6,7 +6,7 @@ Given N songs with Demucs stems (vocals, drums, bass, other), this module:
 
   1. Enumerates all possible stem combinations
   2. Renders each combo by aligning BPM via time-stretch
-  3. Applies per-stem gain normalisation + mastering
+  3. Sums the stems as they are and brings the peak to -1 dBFS
   4. Outputs every variant as a separate file
 
 Architecture
@@ -14,7 +14,7 @@ Architecture
   • Each combo is a dict like {"vocals": "Song A", "drums": "Song B", ...}
   • The "anchor" is the combo's tempo reference (defaults to drums source)
   • All other stems get time-stretched to match the anchor's BPM
-  • Optional key-aware pitch shift keeps harmonic stems in tune
+  • Keys are not matched: stems of clashing songs clash
 
 Usage
 ─────
@@ -39,7 +39,7 @@ import itertools
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -52,14 +52,22 @@ STEM_NAMES = ("vocals", "drums", "bass", "other")
 # Data structures
 # ---------------------------------------------------------------------------
 
+def _song_letters(songs: Iterable[str]) -> Dict[str, str]:
+    """A for the first song, B for the second, and so on."""
+    return {song: chr(65 + i) for i, song in enumerate(dict.fromkeys(songs))}
+
+
 @dataclass
 class InstrumentCombo:
     """A single stem combination — which song each stem comes from."""
     mapping: Dict[str, str]     # stem_name → song_name
     label: str = ""             # human-readable description
     anchor_stem: str = "drums"  # stem whose song sets the BPM
+    letters: Dict[str, str] = field(default_factory=dict)  # song_name → "A", "B"…
 
     def __post_init__(self):
+        if not self.letters:
+            self.letters = _song_letters(self.mapping.values())
         if not self.label:
             parts = [f"{s[0].upper()}:{self.mapping[s][:18]}" for s in STEM_NAMES if s in self.mapping]
             self.label = " | ".join(parts)
@@ -79,10 +87,8 @@ class InstrumentCombo:
         return sorted(set(self.mapping.values()))
 
     def short_label(self) -> str:
-        """Compact label like 'V:SongA D:SongB B:SongA O:SongB'."""
-        songs = list(set(self.mapping.values()))
-        song_map = {s: chr(65 + i) for i, s in enumerate(songs)}  # A, B, C...
-        return " ".join(f"{stem[0].upper()}:{song_map[song]}" for stem, song in self.mapping.items())
+        """Compact label like 'V:A D:B B:A O:A'; A is the first song of the request."""
+        return " ".join(f"{stem[0].upper()}:{self.letters[song]}" for stem, song in self.mapping.items())
 
 
 @dataclass
@@ -143,7 +149,7 @@ def enumerate_combos(
 
     for combo_tuple in itertools.product(songs, repeat=len(stems)):
         mapping = {stem: song for stem, song in zip(stems, combo_tuple)}
-        combo = InstrumentCombo(mapping=mapping)
+        combo = InstrumentCombo(mapping=mapping, letters=_song_letters(songs))
 
         if not include_pure and combo.is_pure:
             continue
@@ -179,7 +185,7 @@ def enumerate_targeted_swaps(
             for stem in swap_stems:
                 mapping = {s: base_song for s in STEM_NAMES}
                 mapping[stem] = donor_song
-                combos.append(InstrumentCombo(mapping=mapping))
+                combos.append(InstrumentCombo(mapping=mapping, letters=_song_letters(songs)))
 
     log.info("Enumerated %d targeted swaps across %d songs", len(combos), len(songs))
     return combos
@@ -190,29 +196,14 @@ def enumerate_targeted_swaps(
 # ---------------------------------------------------------------------------
 
 def _get_song_bpm(song_name: str) -> float:
-    """Look up a song's BPM from its analysis cache or estimate from audio."""
-    try:
-        from scripts.core.library import get_song_metadata
-        meta = get_song_metadata(song_name)
-        if meta and meta.get("bpm"):
-            return float(meta["bpm"])
-    except Exception:
-        pass
+    """A song's tempo from its analysis, else estimated from its audio."""
+    from scripts.core.paths import song_dir
+    from scripts.core.recommend import get_or_estimate_bpm
 
-    # Fallback: try to estimate from the full.wav
-    try:
-        import librosa
-
-        from scripts.core.paths import song_dir
-        wav = song_dir(song_name) / "full.wav"
-        if wav.exists():
-            y, sr = librosa.load(str(wav), sr=22050, mono=True, duration=30.0)
-            tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-            return float(tempo[0]) if hasattr(tempo, '__len__') else float(tempo)
-    except Exception:
-        pass
-
-    return 120.0  # safe default
+    bpm = get_or_estimate_bpm(song_dir(song_name))
+    if not bpm:
+        raise ValueError(f"No tempo for {song_name!r}: analyse the song first")
+    return bpm
 
 
 # ---------------------------------------------------------------------------
@@ -245,14 +236,14 @@ def render_combo(
     target_duration : if set, trim/pad all stems to this many seconds
     normalize : peak-normalise the output
     """
-    try:
-        import librosa
-    except ImportError as exc:
-        return ComboResult(combo=combo, error=f"Missing dependency: {exc}")
-
     from scripts.core.dj_engine import _load_stem, _pad_or_trim
+    from scripts.core.gpu import gpu_time_stretch
 
-    anchor_bpm = _get_song_bpm(combo.anchor_song)
+    try:
+        bpms = {song: _get_song_bpm(song) for song in combo.unique_sources}
+    except ValueError as exc:
+        return ComboResult(combo=combo, error=str(exc))
+    anchor_bpm = bpms[combo.anchor_song]
     log.info("Rendering combo: %s  (anchor BPM=%.1f from %s)",
              combo.short_label(), anchor_bpm, combo.anchor_song[:30])
 
@@ -273,21 +264,12 @@ def render_combo(
             log.warning("Stem %s not found for %s — using silence", stem_name, song)
             continue
 
-        # Time-stretch if needed (GPU-accelerated when available)
-        song_bpm = _get_song_bpm(song)
-        if song_bpm > 0 and anchor_bpm > 0 and abs(song_bpm - anchor_bpm) > 1.0:
-            ratio = anchor_bpm / song_bpm
-            try:
-                from scripts.core.gpu import gpu_time_stretch
-                arr = gpu_time_stretch(arr, rate=ratio, sr=sr)
-                log.info("  %s: stretched %.1f→%.1f BPM (ratio=%.3f) [GPU]",
-                         stem_name, song_bpm, anchor_bpm, ratio)
-            except ImportError:
-                arr = librosa.effects.time_stretch(arr, rate=ratio)
-                log.info("  %s: stretched %.1f→%.1f BPM (ratio=%.3f) [CPU]",
-                         stem_name, song_bpm, anchor_bpm, ratio)
-            except Exception as exc:
-                log.warning("  %s: time-stretch failed: %s", stem_name, exc)
+        # Time-stretch if needed
+        if abs(bpms[song] - anchor_bpm) > 1.0:
+            ratio = anchor_bpm / bpms[song]
+            arr = gpu_time_stretch(arr, rate=ratio)
+            log.info("  %s: stretched %.1f→%.1f BPM (ratio=%.3f)",
+                     stem_name, bpms[song], anchor_bpm, ratio)
 
         stem_arrays[stem_name] = arr
         min_length = min(min_length, len(arr))
@@ -438,16 +420,8 @@ def render_all_combos(
 
 def _combo_filename(combo: InstrumentCombo, index: int) -> str:
     """Generate a descriptive filename for a combo."""
-    songs = list(set(combo.mapping.values()))
-    song_map = {s: chr(65 + i) for i, s in enumerate(songs)}
-
-    parts = []
-    for stem in STEM_NAMES:
-        song = combo.mapping.get(stem, "")
-        letter = song_map.get(song, "?")
-        parts.append(f"{stem[0]}{letter}")
-
-    tag = "".join(parts)  # e.g. "vAdBbAoB"
+    tag = "".join(f"{stem[0]}{combo.letters.get(combo.mapping.get(stem), '?')}"
+                  for stem in STEM_NAMES)  # e.g. "vAdBbAoB"
     return f"combo_{index:03d}_{tag}.wav"
 
 

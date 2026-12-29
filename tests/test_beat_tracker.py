@@ -298,6 +298,42 @@ class TestBeatThisTrackerFallback:
         # Fell back to librosa
         assert result.backend == "librosa"
 
+    def test_works_with_what_pip_install_beat_this_brings(self, monkeypatch):
+        """dbn=True needs madmom, which `pip install beat-this` does not bring: asking
+        for it dropped every song back to librosa. A stand in for the package, with the
+        signature of beat_this 1.1.0 (beats first, then downbeats)."""
+        import sys
+        import types
+
+        class Audio2Beats:
+            def __init__(self, checkpoint_path="final0", device="cpu", float16=False, dbn=False):
+                if dbn:
+                    raise ModuleNotFoundError("No module named 'madmom'")
+
+            def __call__(self, signal, sr):
+                beats = np.arange(0.25, len(signal) / sr, 0.5)
+                return beats, beats[2::4]        # the song opens with a two beat pickup
+
+        class File2Beats(Audio2Beats):
+            def __call__(self, audio_path):
+                import soundfile as sf
+                return super().__call__(*sf.read(audio_path))
+
+        inference = types.ModuleType("beat_this.inference")
+        inference.Audio2Beats, inference.File2Beats = Audio2Beats, File2Beats
+        monkeypatch.setitem(sys.modules, "beat_this", types.ModuleType("beat_this"))
+        monkeypatch.setitem(sys.modules, "beat_this.inference", inference)
+
+        from scripts.core.beat_tracker import BeatThisTracker
+        sr = 22050
+        audio = np.zeros(sr * 20, dtype=np.float32)
+        for t in np.arange(0.25, 20, 0.5):
+            audio[int(t * sr):int(t * sr) + 400] = 0.8
+        result = BeatThisTracker().track(audio, sr)
+        assert result.backend == "beat_this"
+        assert result.bpm == pytest.approx(120.0, abs=0.5)
+        assert result.downbeat_times[0] == pytest.approx(1.25)
+
 
 # ---------------------------------------------------------------------------
 # SongStructure.downbeat_times field
@@ -490,3 +526,19 @@ class TestLibrosaTempoAccuracy:
         read = LibrosaBeatTracker().track(audio, 44100).bpm
         print(f"bpm {bpm} read {read:.3f}")
         assert abs(read - bpm) <= 0.5, f"true {bpm} read {read:.3f}"
+
+
+@pytest.mark.dj_analysis
+class TestSilentLeadIn:
+    """Bars are counted from the first beat, so a beat reported in the silence
+    before the music shifts every bar of the song."""
+
+    @pytest.mark.parametrize("lead_in", [0.35, 0.8, 1.1, 2.6])
+    def test_first_beat_is_the_first_click(self, lead_in):
+        from scripts.core.beat_tracker import LibrosaBeatTracker
+        sr = 44100
+        audio = np.concatenate([np.zeros(int(lead_in * sr), dtype=np.float32), _click_pad(120.0, 40.0)])
+        res = LibrosaBeatTracker().track(audio, sr)
+        assert res.beat_times[0] == pytest.approx(lead_in, abs=0.06)
+        assert res.downbeat_times[0] == pytest.approx(lead_in, abs=0.06)
+        assert len(res.beat_times) == len(res.beat_frames)

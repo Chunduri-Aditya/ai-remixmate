@@ -23,7 +23,7 @@ audio:
 remix:
   default_preset: radio       # radio | club | ambient
   optimizer_iterations: 50    # random-search iterations per remix
-  max_pitch_shift_semitones: 2  # maximum allowed pitch correction
+  max_pitch_shift_semitones: 3  # largest key shift applied to song B, in semitones
   beat_alignment_tolerance_ms: 40  # max allowed beat phase error
   max_song_seconds: 180       # load cap per song for DJ remix/chain renders; a truncated song B fades out over 3 s
 
@@ -42,9 +42,10 @@ download:
   # download source selection in the hosted product.
   jamendo_client_id: b6747d04  # metadata lookup only; not used for audio
                                # register free at https://devportal.jamendo.com
-  audio_format: wav            # output format after conversion
-  audio_quality: 0             # yt-dlp quality: 0 = best
-  no_playlist_by_default: true # prevent accidental full-playlist downloads
+  # The next three belonged to the removed yt-dlp download. No code reads them now.
+  audio_format: wav
+  audio_quality: 0
+  no_playlist_by_default: true
 
 # ---------------------------------------------------------------------------
 metadata:                       # Metadata API clients
@@ -57,7 +58,8 @@ metadata:                       # Metadata API clients
 dj:                             # DJ-style transition engine
   mixing_engine: current        # "classic" = vendored AI_REMIXMATE_BEST_MIXING_ALGO path
                                 #   (scripts/core/classic_engine/ — old analysis, renderer,
-                                #   and −8 LUFS mastering, faithful to the reference renders);
+                                #   and −8 LUFS mastering; close to the reference renders,
+                                #   not identical since commit e251f22);
                                 #   "current" = latest engine (masking EQ, stem bass ramp,
                                 #   per-stem LUFS, config-driven audio.target_lufs)
   default_transition_bars: 16   # 8 | 16 | 32 — transition overlap length
@@ -86,13 +88,10 @@ dj:                             # DJ-style transition engine
 
 # ---------------------------------------------------------------------------
 library:                        # Smart storage management
-  max_size_gb: 50.0             # Evict LRU full.wav files when exceeded
+  max_size_gb: 50.0             # Size the storage panel measures against. Nothing is evicted
+                                 # by itself: POST /library/storage/evict does it, on request
   keep_raw_after_separation: false  # Delete full.wav once stems are produced
   prune_on_download: true       # Auto-prune after each successful separation
-  auto_evict_on_download: true  # Run LRU eviction after every download — can delete
-                                 # OTHER old songs' full.wav (or whole song dirs) if the
-                                 # library is over max_size_gb. Set false to only evict
-                                 # manually via POST /library/storage/evict.
   library_dir: ""                # "" = <project root>/library. Set an absolute path to
                                   # store the library on an external drive or NAS mount,
                                   # e.g. "/Volumes/MusicDrive/remixmate-library".
@@ -113,12 +112,13 @@ database:
 
 # ---------------------------------------------------------------------------
 api:                           # FastAPI backend (Phase 1)
-  host: 0.0.0.0
+  host: 127.0.0.1              # this computer only; with auth off every route is open, so set
+                               # 0.0.0.0 (or REMIXMATE_API_HOST) only behind something you trust
   port: 8000
   workers: 1
   reload: false                # set true in dev
-  cors_origins:
-    - "*"                      # tighten this in production
+  cors_origins: []             # empty = this computer's Vite UI. Production sets
+                               # REMIXMATE_FRONTEND_URL or REMIXMATE_CORS_ORIGINS; "*" is ignored
 
 # ---------------------------------------------------------------------------
 generative:                    # AI Studio — generative model configuration
@@ -166,8 +166,7 @@ spotify:                        # Spotify Web API integration (free tier)
   # What the free Spotify API gives you:
   #   • Search the entire Spotify catalogue
   #   • Audio features (BPM, key, energy) — available for apps created before Nov 2024
-  #   • Browse & import your playlists and top tracks
-  #   • Tracks download via yt-dlp (not from Spotify — against their ToS)
+  # The app only looks things up there: no playlist import, no download of tracks.
   #
   # Override in config.local.yaml (gitignored) or via env vars:
   #   SPOTIFY_CLIENT_ID=xxx  SPOTIFY_CLIENT_SECRET=yyy  ./start.sh

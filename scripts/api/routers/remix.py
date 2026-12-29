@@ -104,7 +104,6 @@ def dj_remix(req: DJRemixRequest, background_tasks: BackgroundTasks = None):
         song_a=req.song_a,
         song_b=req.song_b,
         transition_bars=req.transition_bars,
-        preset=req.preset,
         bridge_beat_mode=req.bridge_beat_mode,
         bridge_beat_genre=req.bridge_beat_genre,
         bridge_beat_intensity=req.bridge_beat_intensity,
@@ -156,7 +155,7 @@ def dj_remix_preview(req: DJPreviewRequest):
       - bpm_a / bpm_b    — detected tempos
       - harmonic_score   — 0–1 harmonic compatibility
       - camelot_a/b      — Camelot wheel keys
-      - tempo_ratio      — bpm_b / bpm_a (1.0 = perfect match)
+      - tempo_ratio      — bpm_a / bpm_b (1.0 = perfect match)
       - exit_bar_a       — bar in song A where the mix-out begins
       - entry_bar_b      — bar in song B where the mix-in ends
     """
@@ -206,7 +205,6 @@ def dj_chain(req: DJChainRequest, background_tasks: BackgroundTasks = None):
         job_id, task_dj_chain,
         songs=req.songs,
         transition_bars=req.transition_bars,
-        preset=req.preset,
         bridge_beat_mode=req.bridge_beat_mode,
         bridge_beat_genre=req.bridge_beat_genre,
         bridge_beat_intensity=req.bridge_beat_intensity,

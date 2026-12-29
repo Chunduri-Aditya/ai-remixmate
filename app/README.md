@@ -8,8 +8,7 @@ branch.
 ## What lives here
 
 - [`DEPLOYMENT_PLAN.md`](./DEPLOYMENT_PLAN.md) — the canonical phased roadmap
-  (Status table, per-phase task + verify checklists). Keep this in sync with the
-  work; it is the source of truth for what is done.
+  (per-phase task + verify checklists). What is done is in [`STATUS.md`](./STATUS.md).
 - `deploy/` — production infra that has no other natural home: `Caddyfile`,
   `remixmate.service` (systemd unit), `remixmate.env.example`, provisioning
   notes. Populated in Phase 7.
@@ -31,5 +30,5 @@ add-on. So these stay where they are:
 
 ## Status
 
-See the Status table at the top of [`DEPLOYMENT_PLAN.md`](./DEPLOYMENT_PLAN.md).
-Phase 0 (test storage isolation) is done and verified.
+[`STATUS.md`](./STATUS.md) is the live ledger: what is built, what is deployed and what waits.
+[`DEPLOYMENT_PLAN.md`](./DEPLOYMENT_PLAN.md) is the plan it was built from.

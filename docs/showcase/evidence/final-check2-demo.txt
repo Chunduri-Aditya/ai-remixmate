@@ -1,0 +1,93 @@
+Final check 2, the demo. Run on 2026-12-27 at commit 626b27c, from the project folder.
+
+$ ./scripts/demo.sh
+OMP: Warning #179: Function Can't set size of /tmp file failed:
+Two sample songs, made for this demo
+  Sample A                      120.0 beats per minute, A minor
+  Sample B                      126.0 beats per minute, B minor
+
+What the engine heard
+  Sample A                      120.0 beats per minute, A minor (8A on the DJ key wheel)
+  Sample B                      126.1 beats per minute, B minor (10A on the DJ key wheel)
+
+The plan it made
+  Overlap      1:20 to 1:36 (8 bars, 16 s)
+  Bass handover at 1:28, so two basslines never play together
+  Tempo        song B plays at 95.2 percent of its speed
+  Key          song B is moved by -2 semitones
+
+Checks on the finished file            RemixMate       plain fade
+  Overlap starts, against a true bar   -10 ms
+  Tempo once song B plays alone        120.0 BPM       126.0 BPM
+  Key once song B plays alone          A minor         B minor
+  Drums off song A's beat, typical     9 ms            107 ms
+  Drums off song A's beat, worst       25 ms           249 ms
+  Loudness (target -14 LUFS)           -14.1 LUFS
+  All checks passed
+
+Mix: runs/demo/mix.wav (2:25, made in 52 s)
+exit code 0, whole command 67 s
+
+The OMP line is a warning from the locked down shell it ran in. mix.wav, plain_fade.wav, mix.svg and beat_offset.svg are
+byte for byte (SHA-1) the files that were in runs/demo before, and both pictures are the ones on the page. The two sound
+clips on the page are 28.0 s long and match 1:14 to 1:42 of plain_fade.wav and mix.wav (correlation 0.993 and 0.994).
+
+Two songs that do not go together (the files of 12-warnings.txt), written to a temp folder:
+
+$ ./scripts/demo.sh --out <a temp folder> steady.wav speeds-up.wav
+  Tempo        song B plays at 87.7 percent of its speed
+  Key          left as it is
+Worth knowing
+  The keys of the two songs clash, so they can sound out of tune while both play.
+  The speeds are far apart: speeds-up.wav plays at 88 percent of its own speed, which can sound unnatural.
+  The tempo of speeds-up.wav is not steady, so its beat can drift away from the other song's.
+exit code 0
+
+Two songs of more than four minutes. They are the demo's sample songs with 128 bars in place of 48: long-a.wav lasts
+257.4 s and long-b.wav 245.9 s.
+
+$ ./scripts/demo.sh --out <a temp folder> long-a.wav long-b.wav
+  Overlap      2:40 to 2:56 (8 bars, 16 s)
+  Whole songs are blended: there are no separate instrument tracks for them
+  Tempo        song B plays at 95.2 percent of its speed
+  Key          left as it is
+Mix: <a temp folder>/mix.wav (4:28, made in 88 s)
+exit code 0
+Only the first 180 s of each song are read (remix.max_song_seconds in config.yaml), so the second song never reaches its
+own end. The mix fades out there: its last 50 ms are at -89 dBFS, the ten seconds before the fade at -13 dBFS.
+
+Files and options that cannot be used:
+
+$ ./scripts/demo.sh --out <a temp folder> notes.wav steady.wav          (notes.wav is a text file)
+notes.wav could not be read as an audio file
+exit code 2
+$ ./scripts/demo.sh --out <a temp folder> --bars 3 steady.wav speeds-up.wav
+demo.py: error: --bars must be a multiple of 8 from 8 to 64, not 3
+exit code 2
+
+The library commands, on an empty temp library (the real library was not touched):
+
+$ .venv/bin/remixmate add steady.wav --name "First Band - First Song"
+'First Band - First Song' is in the library and ready to mix.
+Its licence is stored as unknown: check your rights before you share a mix made from it.
+$ .venv/bin/remixmate add steady.wav --name "First Band - First Song"
+Error: 'First Band - First Song' is already in the library, give another name with --name
+exit code 1
+$ .venv/bin/remixmate recommend --base "First Band - First Song"
+ 1. Second Band - Second Song                score 0.14 | 136.9 BPM | key 2A
+
+Where the beat tracker puts the bars of the two sample songs, against the true bar starts, which are known because the
+songs are computed. "Off" means more than 100 ms away. "Left out" takes one instrument away before listening.
+
+                              off                 which bars
+Sample A                      21 of 48 bars       18 to 38, all 225 to 236 ms early; the others are within 22 ms
+Sample A, bass left out        0 of 48 bars
+Sample A, melody left out      0 of 48 bars
+Sample B                      29 of 48 bars       20 to 48, first 150 to 223 ms early, from bar 41 on 293 to 461 ms early
+Sample B, bass left out        0 of 48 bars
+Sample B, melody left out      0 of 48 bars
+
+The bass enters at bar 9 and the melody at bar 17. Half a beat is 250 ms in Sample A and 238 ms in Sample B. The demo's
+own mix leaves Sample A at 80.34 s, 10 ms before its bar 41, and enters Sample B at 31.58 s, 4 ms after the start of its
+bar 17. Both bars were heard right, so the mix is on the beat, although the overlap covers bars 17 to 24 of Sample B and
+the later ones were heard wrong: only the bar where a song is left or entered decides how the two line up.

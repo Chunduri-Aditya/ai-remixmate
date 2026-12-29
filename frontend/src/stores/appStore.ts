@@ -1,17 +1,13 @@
 /* ============================================================
    AI RemixMate — Global Zustand store
-   Lightweight client-side state: navigation, jobs, health, SSE.
+   Lightweight client-side state: jobs, health, SSE.
    Server state (library data, etc.) lives in React Query cache.
    ============================================================ */
 
 import { create } from 'zustand'
-import type { Job, NavDestination, HealthStatus, MachineProfile } from '@/types'
+import type { Job, HealthStatus, MachineProfile } from '@/types'
 
 interface AppState {
-  // --- Navigation ---
-  activeNav: NavDestination
-  setActiveNav: (dest: NavDestination) => void
-
   // --- Health / connection ---
   apiHealth: 'unknown' | 'ok' | 'degraded' | 'down'
   sseConnected: boolean
@@ -26,7 +22,9 @@ interface AppState {
   jobs: Record<string, Job>    // keyed by job_id
   upsertJob: (job: Job) => void
   removeJob: (id: string) => void
-  setJobs: (jobs: Job[]) => void
+  // Add or refresh by id. /jobs returns only the newest page, so replacing the
+  // map would drop every job that fell outside it.
+  mergeJobs: (jobs: Job[]) => void
 
   // --- Session boundary — resets on every page load. Terminal-status jobs
   // (COMPLETED/FAILED/CANCELLED) created before this timestamp are hidden
@@ -38,7 +36,6 @@ interface AppState {
 
   // --- Completion log (timestamps of COMPLETED jobs, last 60 min) ---
   completionLog: number[]
-  logCompletion: () => void
 
   // --- Activity log (recent SSE events, human-readable) ---
   activityLog: ActivityEntry[]
@@ -62,13 +59,18 @@ export interface ActivityEntry {
   job_id?: string
 }
 
+/** Did this job finish while the person was here? False for a job that a page
+ *  load finds already finished: created before this session and never seen running. */
+export function finishedNow(
+  s: Pick<AppState, 'sessionStartedAt'>, seen: Job['status'] | undefined, job: Job,
+): boolean {
+  if (seen === job.status) return false
+  return seen !== undefined || new Date(job.created_at).getTime() >= s.sessionStartedAt
+}
+
 let _activitySeq = 0
 
 export const useAppStore = create<AppState>((set) => ({
-  // Navigation
-  activeNav: 'mission-control',
-  setActiveNav: (dest) => set({ activeNav: dest }),
-
   // Health
   apiHealth: 'unknown',
   sseConnected: false,
@@ -82,15 +84,10 @@ export const useAppStore = create<AppState>((set) => ({
   // Jobs
   jobs: {},
   completionLog: [],
-  logCompletion: () =>
-    set((s) => {
-      const cutoff = Date.now() - 60 * 60 * 1000
-      return { completionLog: [...s.completionLog.filter((t) => t > cutoff), Date.now()] }
-    }),
   upsertJob: (job) =>
     set((s) => {
       const prev = s.jobs[job.job_id]
-      const justCompleted = job.status === 'COMPLETED' && prev?.status !== 'COMPLETED'
+      const justCompleted = job.status === 'COMPLETED' && finishedNow(s, prev?.status, job)
       if (justCompleted) {
         const cutoff = Date.now() - 60 * 60 * 1000
         return {
@@ -106,8 +103,10 @@ export const useAppStore = create<AppState>((set) => ({
       delete next[id]
       return { jobs: next }
     }),
-  setJobs: (jobs) =>
-    set({ jobs: Object.fromEntries(jobs.map((j) => [j.job_id, j])) }),
+  mergeJobs: (jobs) =>
+    set((s) => ({
+      jobs: { ...s.jobs, ...Object.fromEntries(jobs.map((j) => [j.job_id, j])) },
+    })),
 
   sessionStartedAt: Date.now(),
   clearJobs: () =>

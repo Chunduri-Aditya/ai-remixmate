@@ -18,7 +18,7 @@ import {
   ListMusic,
   RefreshCw,
 } from 'lucide-react'
-import { libraryApi, analysisApi, feedbackApi } from '@/lib/api'
+import { libraryApi, analysisApi, feedbackApi, errorText } from '@/lib/api'
 import { CamelotWheel } from '@/components/CamelotWheel'
 import type { SimilarTrack, SongInfo } from '@/types'
 import './Widget.css'
@@ -67,11 +67,22 @@ function RecRow({
 
 // --- The panel itself (rendered inline or portaled into the PiP window) ---
 
+interface PanelState {
+  current: string | null
+  setCurrent: (name: string | null) => void
+  setList: string[]
+  setSetList: React.Dispatch<React.SetStateAction<string[]>>
+}
+
 function WidgetPanel({
   inPip,
   onPopOut,
   canPip,
-}: {
+  current,
+  setCurrent,
+  setList,
+  setSetList,
+}: PanelState & {
   inPip: boolean
   onPopOut: () => void
   canPip: boolean
@@ -79,8 +90,6 @@ function WidgetPanel({
   const [library, setLibrary] = useState<SongInfo[]>([])
   const [query, setQuery] = useState('')
   const [showResults, setShowResults] = useState(false)
-  const [current, setCurrent] = useState<string | null>(null)
-  const [setList, setSetList] = useState<string[]>([])
   const [recs, setRecs] = useState<SimilarTrack[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -114,7 +123,7 @@ function WidgetPanel({
     analysisApi
       .similar(seedTrack, 8)
       .then((r) => { if (!stale) setRecs(r) })
-      .catch((e) => { if (!stale) setError(e instanceof Error ? e.message : String(e)) })
+      .catch((e) => { if (!stale) setError(errorText(e)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
   }, [seedTrack])
@@ -192,9 +201,9 @@ function WidgetPanel({
         </div>
       )}
 
-      {current && currentInfo?.key && (
+      {current && currentInfo?.camelot && (
         <div className="wgt-wheel-wrap">
-          <CamelotWheel keyA={currentInfo.key} size={160} />
+          <CamelotWheel camelotA={currentInfo.camelot} size={160} />
         </div>
       )}
 
@@ -279,6 +288,11 @@ function copyStylesTo(win: Window) {
 }
 
 export default function Widget() {
+  // Held here because popping out mounts a second panel; the pick and the set
+  // list must survive the move in both directions.
+  const [current, setCurrent] = useState<string | null>(null)
+  const [setList, setSetList] = useState<string[]>([])
+  const panel: PanelState = { current, setCurrent, setList, setSetList }
   const [pipWindow, setPipWindow] = useState<Window | null>(null)
   const pipRef = useRef<Window | null>(null)
 
@@ -318,13 +332,13 @@ export default function Widget() {
             <p className="text-muted">Close the floating window to bring it back here.</p>
           </div>
           {createPortal(
-            <WidgetPanel inPip onPopOut={() => {}} canPip={false} />,
+            <WidgetPanel inPip onPopOut={() => {}} canPip={false} {...panel} />,
             pipWindow.document.body,
           )}
         </>
       ) : (
         // Pop-out always offered — falls back to a plain popup outside Chrome/Edge
-        <WidgetPanel inPip={false} onPopOut={popOut} canPip />
+        <WidgetPanel inPip={false} onPopOut={popOut} canPip {...panel} />
       )}
     </div>
   )

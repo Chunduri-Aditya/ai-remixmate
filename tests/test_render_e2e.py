@@ -137,7 +137,7 @@ def remix_result(request: pytest.FixtureRequest, library: Path) -> Dict[str, Any
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(cfg.dj, "mixing_engine", request.param)
         jid = _new_job({"song_a": SONG_A, "song_b": SONG_B})
-        res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=8, preset="club")
+        res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=8)
     y, sr = _read(res["output"])
     return {"engine": request.param, "res": res, "y": y, "sr": sr, "job_id": jid}
 
@@ -147,7 +147,7 @@ def chain_result(library: Path) -> Dict[str, Any]:
     """One real task_dj_chain render, three songs, on the configured engine."""
     songs = [SONG_A, SONG_B, SONG_C]
     jid = _new_job({"songs": songs})
-    res = remix.task_dj_chain(jid, songs, transition_bars=8, preset="club")
+    res = remix.task_dj_chain(jid, songs, transition_bars=8)
     y, sr = _read(res["output"])
     return {"res": res, "y": y, "sr": sr, "songs": songs}
 
@@ -278,7 +278,7 @@ def test_chain_stops_between_songs_once_cancelled(library, monkeypatch):
     before = {p for p in out_root.glob("chain_*")} if out_root.exists() else set()
 
     try:
-        result = remix.task_dj_chain(jid, songs, transition_bars=8, preset="club")
+        result = remix.task_dj_chain(jid, songs, transition_bars=8)
     except Exception as exc:  # noqa: BLE001  a raise is an accepted way to stop
         result = None
         stop = f"raised {type(exc).__name__}: {exc}"
@@ -324,7 +324,7 @@ def test_load_cap_comes_from_config_and_truncation_fades_out(library, monkeypatc
 
     monkeypatch.setattr(remix, "load_source_audio", _spy)
     jid = _new_job({"song_a": SONG_A, "song_b": SONG_B})
-    res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=4, preset="club")
+    res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=4)
     y, sr = _read(res["output"])
 
     assert durations and all(float(d) == 30.0 for d in durations), durations
@@ -338,12 +338,37 @@ def test_truncated_240s_song_b_ends_with_fade_out(library):
     under minus 40 dBFS while the 3 s before are not. The shipped code hard
     cuts: the probe read minus 22.4 dBFS over the last 50 ms."""
     jid = _new_job({"song_a": SONG_A, "song_b": SONG_B_LONG})
-    res = remix.task_dj_remix(jid, SONG_A, SONG_B_LONG, transition_bars=8, preset="club")
+    res = remix.task_dj_remix(jid, SONG_A, SONG_B_LONG, transition_bars=8)
     y, sr = _read(res["output"])
     last = _dbfs(y[-int(0.05 * sr):])
     before = _dbfs(y[-int(3.05 * sr):-int(0.05 * sr)])
     assert last < -40.0, f"last 50 ms at {last:.1f} dBFS (hard cut)"
     assert before > -40.0, f"the 3 s before the tail sit at {before:.1f} dBFS"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_preview_hands_over_where_the_full_mix_does(library, monkeypatch, engine):
+    """Song A is longer than the load cap. The preview read all of it, so it left
+    song A at a bar the full mix never reaches."""
+    monkeypatch.setattr(cfg.dj, "mixing_engine", engine)
+    monkeypatch.setattr(cfg.remix, "max_song_seconds", 40, raising=False)
+    full, preview = (task(_new_job({"song_a": SONG_A, "song_b": SONG_B}), SONG_A, SONG_B, transition_bars=8)
+                     for task in (remix.task_dj_remix, remix.task_remix_preview))
+    fields = ("exit_time_a", "entry_time_b", "transition_bars", "transition_sec", "tempo_ratio", "harmonic_score")
+    assert {f: preview[f] for f in fields} == {f: full[f] for f in fields}
+    y, sr = _read(preview["output"])
+    assert sr == SR and len(y) / sr == pytest.approx(full["transition_sec"], abs=0.1)
+
+
+def test_chain_with_a_truncated_last_song_ends_with_fade_out(library, monkeypatch):
+    """The chain ends like the two song mix does when its last song is cut at the cap."""
+    monkeypatch.setattr(cfg.remix, "max_song_seconds", 30, raising=False)
+    songs = [SONG_A, SONG_C, SONG_B]
+    res = remix.task_dj_chain(_new_job({"songs": songs}), songs, transition_bars=8)
+    y, sr = _read(res["output"])
+    last = _dbfs(y[-int(0.05 * sr):])
+    assert last < -40.0, f"last 50 ms at {last:.1f} dBFS (hard cut)"
+    assert _dbfs(y[-int(3.05 * sr):-int(0.05 * sr)]) > -40.0
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +394,7 @@ def test_record_render_failure_is_a_warning_not_a_job_failure(library, monkeypat
 
     caplog.set_level(logging.WARNING)
     jid = _new_job({"song_a": SONG_A, "song_b": SONG_B})
-    res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=8, preset="club")
+    res = remix.task_dj_remix(jid, SONG_A, SONG_B, transition_bars=8)
 
     assert Path(res["output"]).exists()
     warned = [r for r in caplog.records if r.levelno >= logging.WARNING

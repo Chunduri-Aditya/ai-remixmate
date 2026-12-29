@@ -29,9 +29,9 @@ router = APIRouter()
 def _context_from_job(job_id: str) -> Dict[str, Any]:
     """
     Backfill `context` from a job's stored meta/result — SELF_IMPROVING_DJ_
-    RESEARCH.md §3's context column needs "transition_bars, preset, effect,
+    RESEARCH.md §3's context column needs "transition_bars, effect,
     compatibility scores AT THE TIME of the render", and those already live
-    on the job record (meta carries request params, result carries what the
+    on the job record (meta.request carries the request, result carries what the
     render actually computed) rather than requiring every caller to
     reassemble them. Result values win on overlap since they reflect what
     actually rendered, not just what was requested.
@@ -42,18 +42,22 @@ def _context_from_job(job_id: str) -> Dict[str, Any]:
     job = job_store.get_job(job_id)
     if job is None or job_store._job_user(job) != get_user_id():
         return {}
-    meta = job.get("meta") or {}
+    request = (job.get("meta") or {}).get("request") or {}
     result = job.get("result") or {}
-    keys = (
-        "transition_bars", "preset", "effect",
-        "harmonic_score", "transition_confidence", "tempo_shift_ratio",
-    )
     context: Dict[str, Any] = {}
-    for k in keys:
-        if k in meta:
-            context[k] = meta[k]
-        if k in result:
-            context[k] = result[k]
+    # logged name <- name in the stored request, name in the stored result
+    for name, asked, rendered in (
+        ("transition_bars", "transition_bars", "transition_bars"),
+        ("effect", "transition_effect", None),
+        ("harmonic_score", None, "harmonic_score"),
+        ("transition_confidence", None, "transition_confidence"),
+        ("tempo_shift_ratio", None, "tempo_ratio"),
+    ):
+        value = result.get(rendered) if rendered else None
+        if value is None and asked:
+            value = request.get(asked)
+        if value is not None:
+            context[name] = value
     return context
 
 

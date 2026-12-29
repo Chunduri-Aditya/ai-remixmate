@@ -70,7 +70,7 @@ def test_prune_endpoint_never_touches_mid_batch_songs(fake_library):
 
     lib, mid_batch_dir, finished_dir, never_split_dir = fake_library
 
-    response = library_router.storage_prune()
+    response = library_router.storage_prune(dry_run=False)
 
     assert (mid_batch_dir / "full_enhanced.wav").exists(), (
         "a song without all 4 stems must keep its only remaining source "

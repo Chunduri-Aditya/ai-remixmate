@@ -83,25 +83,13 @@ const SONGS = [SONG_A, SONG_B]
 const PROCESSING = { fully_processed: ['Song A', 'Song B'], stems_only: [], analysis_only: [], unprocessed: [], total: 2, generated_at: 0 }
 const STORAGE = {
   library_dir: '/lib/root', outputs_dir: '/out', total_songs: 2, total_size_gb: 1.2, cap_gb: 100, within_cap: true,
-  songs_with_full_wav: 1, songs_stems_only: 1, prune_on_download: false, keep_raw_after_separation: true, auto_evict_on_download: true,
+  songs_with_full_wav: 1, songs_stems_only: 1, prune_on_download: false, keep_raw_after_separation: true,
 }
 
-// The backend shape of GET /ai/models (scripts/api/schemas.py ModelStatusResponse).
-const MODELS = {
-  device: 'mps',
-  mps_allocated_gb: 0.0,
-  max_vram_gb: 12.0,
-  models: [
-    { name: 'musicgen-melody', loaded: false, vram_estimate_gb: 4.0, description: 'MusicGen Melody', last_used: 0 },
-    { name: 'vampnet', loaded: false, vram_estimate_gb: 2.0, description: 'VampNet', last_used: 0 },
-  ],
-}
-
-// POST /compatibility: the backend plan proposes 16 bars, whatever the user picks.
+// POST /compatibility, as scripts/api/schemas.py CompatibilityResult answers.
 const COMPAT = {
   song_a: 'Song A', song_b: 'Song B', compatible: true, overall: 0.9, bpm_score: 0.9, key_score: 0.9, energy_score: 0.9,
   bpm_a: 124, bpm_b: 126,
-  transition_plan: { exit_bar_a: 64, entry_bar_b: 0, transition_bars: 16, stretch_ratio: 1.0 },
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -146,7 +134,6 @@ function installFetch(opts: { songs?: SongInfo[]; libraryFails?: boolean } = {})
     if (/^\/crates(\?|$)/.test(path)) return jsonResponse({ crates: [] })
     if (/^\/jobs(\?|$)/.test(path)) return jsonResponse([])
     if (/^\/health\//.test(path)) return jsonResponse({ status: 'ok' })
-    if (/^\/ai\/models(\?|$)/.test(path)) return jsonResponse(MODELS)
     if (/^\/ai\/style-transfer/.test(path)) return jsonResponse({ job_id: 'gen-1', status: 'pending', job_type: 'analyze', progress: 0, created_at: 0 }, 202)
     if (/^\/dj-remix(\?|$)/.test(path)) return jsonResponse({ job_id: 'job-remix', status: 'pending', job_type: 'dj_remix', progress: 0, created_at: 0 }, 202)
     if (/^\/compatibility(\?|$)/.test(path)) return jsonResponse(COMPAT)
@@ -266,15 +253,17 @@ describe('api.ts', () => {
     ['analysisApi', 'structure'],
     ['analysisApi', 'rebuildIndex'],
     // cratesApi.rename stays: the backend serves PATCH /crates/{id} and api-contract.test.ts pins it.
-    ['tagsApi', 'songTags'],
-    ['tagsApi', 'addTag'],
-    ['tagsApi', 'removeTag'],
     ['feedbackApi', 'summary'],
+    ['aiApi', 'models'],
   ]
   it.each(DEAD)('%s.%s (no caller) is removed', (group, name) => {
     const obj = api[group] as Record<string, unknown> | undefined
     expect(obj, `${String(group)} itself is gone`).toBeDefined()
     expect(obj).not.toHaveProperty(name)
+  })
+
+  it('tagsApi, an empty object, is gone altogether', () => {
+    expect(api).not.toHaveProperty('tagsApi')
   })
 
   // Allow control: the live methods (including the ones B5.3 wired up) stay.
@@ -286,7 +275,6 @@ describe('api.ts', () => {
     ['jobsApi', 'cancel'],
     ['remixApi', 'create'],
     ['remixApi', 'preview'],
-    ['aiApi', 'models'],
     ['favoritesApi', 'list'],
     ['cratesApi', 'addSong'],
     ['feedbackApi', 'logEvent'],
@@ -295,14 +283,6 @@ describe('api.ts', () => {
     const obj = api[group] as Record<string, unknown>
     expect(typeof obj?.[name]).toBe('function')
   })
-
-  it('aiApi.models resolves to the backend object with a models array', async () => {
-    installFetch()
-    const res = (await api.aiApi.models()) as unknown as typeof MODELS
-    expect(Array.isArray(res)).toBe(false)
-    expect(res.device).toBe('mps')
-    expect(res.models.map((m) => m.name)).toEqual(['musicgen-melody', 'vampnet'])
-  })
 })
 
 // ---------------------------------------------------------------------------
@@ -310,12 +290,18 @@ describe('api.ts', () => {
 // ---------------------------------------------------------------------------
 
 describe('AILab', () => {
-  it('renders the Model select from the backend object (.models[].name)', async () => {
+  // UI-26: each task has one model on the server and no request field to pick another.
+  it('offers no model picker and sends no model', async () => {
     installFetch()
-    mount(<AILab />, '/ai-lab')
-    await waitFor(() => expect(requests.some((r) => /^\/ai\/models/.test(r.path))).toBe(true))
-    expect(await screen.findByRole('option', { name: 'musicgen-melody' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'vampnet' })).toBeInTheDocument()
+    const { container } = mount(<AILab />, '/ai-lab')
+    await screen.findByRole('option', { name: 'Song A' })
+    expect(screen.queryByText('Model')).not.toBeInTheDocument()
+
+    fireEvent.change(container.querySelectorAll('select')[0], { target: { value: 'Song A' } })
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: 'dark techno' } })
+    fireEvent.click(screen.getByRole('button', { name: /run style transfer/i }))
+    await waitFor(() => expect(requests.some((r) => r.method === 'POST')).toBe(true))
+    expect(requests.find((r) => r.method === 'POST')!.body).not.toHaveProperty('model')
   })
 
   it('plays a COMPLETED job from result.stream_url under BASE', async () => {

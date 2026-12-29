@@ -10,6 +10,10 @@ venv
 .ruff_cache
 node_modules
 .env
+.env.*
+app/deploy/remixmate.env
+.streamlit/secrets.toml
+certs/
 *.log
 config.local.yaml
 library/
@@ -24,3 +28,9 @@ archive/
 library_quarantine/
 catalog/
 catalog_data/
+runs/
+graphify-out
+.claude/
+.task/
+MEMORY.md
+STATE.md

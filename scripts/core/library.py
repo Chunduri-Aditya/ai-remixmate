@@ -184,8 +184,8 @@ class LibraryManager:
         self._index_path = self.library_dir / self.INDEX_FILE
         # Guards every _load_index() -> mutate -> _save_index() cycle below.
         # Without it, two threads (task_batch_stem_split runs each song's
-        # separation inside a ThreadPoolExecutor worker, and evict_lru can
-        # fire concurrently via auto_evict_on_download) can interleave a
+        # separation inside a ThreadPoolExecutor worker, and an evict or prune
+        # request can arrive meanwhile) can interleave a
         # read-modify-write pair: both load the same on-disk index, each
         # mutates its own in-memory copy, and whichever saves last silently
         # discards the other's write (e.g. a register() from song A racing a
@@ -573,7 +573,7 @@ class LibraryManager:
     # Pruning — delete full.wav after stem separation
     # ------------------------------------------------------------------
 
-    def prune_raw(self, name: str, force: bool = False) -> bool:
+    def prune_raw(self, name: str, force: bool = False, dry_run: bool = False) -> bool:
         """
         Delete  full.wav  for a song if all four stems are present.
         This reclaims ~60% of storage (the full mix is redundant once stems exist).
@@ -584,10 +584,12 @@ class LibraryManager:
             Song name.
         force : bool
             Delete full.wav even if not all stems are present.
+        dry_run : bool
+            Run every check but delete nothing.
 
         Returns
         -------
-        bool : True if full.wav was deleted, False otherwise.
+        bool : True if full.wav was deleted (dry run: would be), False otherwise.
         """
         if _KEEP_RAW and not force:
             log.debug("prune_raw skipped for '%s': keep_raw_after_separation=true", name)
@@ -618,6 +620,9 @@ class LibraryManager:
             )
             return False
 
+        if dry_run:
+            return True
+
         try:
             size_mb = full_wav.stat().st_size / (1024 * 1024)
             full_wav.unlink()
@@ -636,7 +641,7 @@ class LibraryManager:
             log.warning("Could not prune full.wav for '%s': %s", name, e)
             return False
 
-    def prune_enhanced(self, name: str, force: bool = False) -> bool:
+    def prune_enhanced(self, name: str, force: bool = False, dry_run: bool = False) -> bool:
         """
         Delete  full_enhanced.wav  for a song if all four stems are present.
 
@@ -655,10 +660,12 @@ class LibraryManager:
             Song name.
         force : bool
             Delete full_enhanced.wav even if not all stems are present.
+        dry_run : bool
+            Run every check but delete nothing.
 
         Returns
         -------
-        bool : True if full_enhanced.wav was deleted, False otherwise.
+        bool : True if full_enhanced.wav was deleted (dry run: would be), False otherwise.
         """
         if _KEEP_RAW and not force:
             log.debug("prune_enhanced skipped for '%s': keep_raw_after_separation=true", name)
@@ -684,6 +691,9 @@ class LibraryManager:
                 name, len(stems_present), len(self.STEM_NAMES),
             )
             return False
+
+        if dry_run:
+            return True
 
         try:
             size_mb = enhanced_wav.stat().st_size / (1024 * 1024)
@@ -727,7 +737,8 @@ class LibraryManager:
 
         Returns
         -------
-        List[str] : Names of songs whose full.wav was removed.
+        List[str] : Names of songs that lost their full mix or their whole
+            directory (dry run: that would).
         """
         target = (target_gb or self.max_size_gb) * 1024 ** 3  # bytes
         current = self.get_size_bytes()
@@ -752,9 +763,7 @@ class LibraryManager:
         # songs that have all 4 stems. force=True here would bypass that
         # check entirely — for a song with full.wav but zero stems (the
         # common in-progress-download shape), that deletes its only audio
-        # outright, permanently, with no user action required to trigger it
-        # (auto_evict_on_download can fire this mid-download). This is the
-        # exact bug fixed for the manual /library/storage/prune endpoint
+        # outright, permanently. This is the exact bug fixed for the manual /library/storage/prune endpoint
         # (see storage_prune() in routers/library.py) — force=False here
         # applies the same fix to the automatic eviction path.
         for entry in songs:
@@ -763,17 +772,11 @@ class LibraryManager:
             song_path = Path(entry.path)
             full_wav = song_path / "full.wav"
             enhanced_wav = song_path / "full_enhanced.wav"
-            if dry_run:
-                if full_wav.exists():
-                    log.info("[DRY RUN] Would prune full.wav: %s (%.1f MB)",
-                             entry.name, full_wav.stat().st_size / 1e6)
-                if enhanced_wav.exists():
-                    log.info("[DRY RUN] Would prune full_enhanced.wav: %s (%.1f MB)",
-                             entry.name, enhanced_wav.stat().st_size / 1e6)
-                continue
+            # A dry run walks the same branches with the same running total, so
+            # the preview names exactly what the real run would delete.
             if full_wav.exists():
                 size = full_wav.stat().st_size
-                if self.prune_raw(entry.name, force=False):
+                if self.prune_raw(entry.name, force=False, dry_run=dry_run):
                     current -= size
                     if entry.name not in evicted:
                         evicted.append(entry.name)
@@ -781,7 +784,7 @@ class LibraryManager:
                 break
             if enhanced_wav.exists():
                 size = enhanced_wav.stat().st_size
-                if self.prune_enhanced(entry.name, force=False):
+                if self.prune_enhanced(entry.name, force=False, dry_run=dry_run):
                     current -= size
                     if entry.name not in evicted:
                         evicted.append(entry.name)
@@ -799,6 +802,8 @@ class LibraryManager:
                     if dry_run:
                         log.info("[DRY RUN] Would delete entire song dir: %s (%.1f MB)",
                                  entry.name, size / 1e6)
+                        current -= size
+                        evicted.append(entry.name)
                     else:
                         import shutil
                         shutil.rmtree(str(song_path), ignore_errors=True)

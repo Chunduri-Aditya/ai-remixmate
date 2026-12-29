@@ -3,7 +3,8 @@
 AI RemixMate CLI with Bridge Integration
 
 This module provides the main CLI interface for AI RemixMate including:
-- remixmate bridge --base "SongA" --match "SongB" --project ~/Music/Logic/AI_RemixMate.logicx
+- remixmate add song.mp3 --name "Artist - Title"
+- remixmate bridge --base "SongA" --match "SongB" --out-dir runs/session1
 - remixmate recommend --base "SongA" --top 5 --filter key_compatible
 """
 
@@ -16,7 +17,6 @@ from typing import Any, Dict
 
 import librosa
 
-from scripts.core.database import RemixMateDatabase
 from scripts.core.features import extract_features_from_wav
 from scripts.core.musical_analysis import MusicalAnalyzer
 from scripts.core.paths import other_path, vocals_path
@@ -124,19 +124,18 @@ def cmd_bridge(args) -> int:
             # Print quality metrics
             if "quality_metrics" in result:
                 print("\n📊 Quality Metrics:")
+                def shown(value) -> str:
+                    if value is None:
+                        return "not available"
+                    return f"{value:.2f}" if isinstance(value, (int, float)) else str(value)
+
                 for metric, value in result["quality_metrics"].items():
                     if isinstance(value, dict):
                         print(f"   {metric}:")
                         for sub_metric, sub_value in value.items():
-                            if isinstance(sub_value, (int, float)):
-                                print(f"     {sub_metric}: {sub_value:.2f}")
-                            else:
-                                print(f"     {sub_metric}: {sub_value}")
+                            print(f"     {sub_metric}: {shown(sub_value)}")
                     else:
-                        if isinstance(value, (int, float)):
-                            print(f"   {metric}: {value:.2f}")
-                        else:
-                            print(f"   {metric}: {value}")
+                        print(f"   {metric}: {shown(value)}")
 
             return 0
         else:
@@ -150,63 +149,42 @@ def cmd_bridge(args) -> int:
 
 def cmd_recommend(args) -> int:
     """Recommend command: Find compatible songs for remixing."""
-    print("🔍 AI RemixMate - Song Recommendation")
-    print("=" * 50)
+    from scripts.core.audio_source import has_source_audio
+    from scripts.core.paths import LIBRARY_DIR, song_dir
+    from scripts.core.recommend import get_recommendations
 
-    # Initialize components
-    db = RemixMateDatabase()
-
-    # Get base song features
-    base_song = db.get_song(args.base)
-    if not base_song:
-        print(f"❌ Song '{args.base}' not found in database")
-        print(f"   Add it first with: python scripts/song_database.py --wav path/to/song.wav --name '{args.base}'")
+    if not has_source_audio(args.base):
+        print(f"❌ '{args.base}' is not in the library")
+        print(f"   Add it with: remixmate add path/to/song.mp3 --name '{args.base}'")
         return 1
 
-    print(f"🎵 Base song: {args.base}")
-    print(f"   BPM: {base_song.bpm:.1f}")
-    print(f"   Key: {base_song.key}")
-    print(f"   Camelot: {base_song.camelot_number}")
+    songs = get_recommendations(song_dir(args.base), LIBRARY_DIR, limit=sys.maxsize)
+    if args.filter == 'key_compatible':      # 0.5 and below is a clash (docs/DJ_THEORY.md, section 2)
+        songs = [s for s in songs if (s["harmonic_score"] or 0.0) > 0.5]
+    elif args.filter == 'tempo_compatible':  # within 10 percent, also at half or double speed
+        songs = [s for s in songs if s["bpm_score"] > 0.0]
 
-    # Get recommendations
-    recommendations = []
+    if not songs:
+        print(f"No compatible song found for '{args.base}'. Add more songs with: remixmate add FILE")
+        return 0
+    print(f"🎵 Songs that go with '{args.base}', best first:")
+    for i, song in enumerate(songs[:args.top], 1):
+        print(f"{i:2d}. {song['name']:<40} score {song['overall']:.2f} | {song['bpm']:5.1f} BPM | "
+              f"key {song['camelot'] or 'not analysed'}")
+    return 0
 
-    if args.filter == 'key_compatible':
-        print("\n🎹 Finding key-compatible songs...")
-        compatible = db.find_songs_by_camelot_compatibility(
-            base_song.camelot_number, max_distance=2
-        )
-        recommendations = [(name, 1.0 - distance/6.0) for name, distance in compatible]
 
-    elif args.filter == 'tempo_compatible':
-        print("\n⏱️ Finding tempo-compatible songs...")
-        tempo_range = 10  # ±10 BPM
-        compatible = db.find_songs_by_tempo_range(
-            base_song.bpm - tempo_range, base_song.bpm + tempo_range
-        )
-        recommendations = [(name, 0.8) for name in compatible]
+def cmd_add(args) -> int:
+    """Add command: put a local audio file in the library."""
+    from scripts.core.local_ingest import add_song
 
-    else:  # similarity
-        print("\n🔍 Finding similar songs...")
-        base_features = db.get_song_features(args.base)
-        if base_features:
-            recommendations = db.find_similar_songs(base_features, top_k=args.top)
-
-    # Filter out base song
-    recommendations = [(name, score) for name, score in recommendations if name != args.base]
-
-    # Display results
-    print(f"\n🎯 Top {min(args.top, len(recommendations))} recommendations:")
-    print("-" * 60)
-
-    for i, (name, score) in enumerate(recommendations[:args.top], 1):
-        song = db.get_song(name)
-        if song:
-            print(f"{i:2d}. {name:<30} | Score: {score:.3f} | BPM: {song.bpm:5.1f} | Key: {song.key}")
-
-    if not recommendations:
-        print("   No compatible songs found. Try adding more songs to the database.")
-
+    print(f"Adding {args.file}." + (" Splitting it takes a few minutes." if args.split else ""), flush=True)
+    song, problems = add_song(args.file, name=args.name, split=args.split)
+    if problems:
+        print(f"'{song}' is in the library, but {', and '.join(problems)}")
+        return 1
+    print(f"'{song}' is in the library and ready to mix.")
+    print("Its licence is stored as unknown: check your rights before you share a mix made from it.")
     return 0
 
 
@@ -217,6 +195,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  # Put one of your own audio files in the library
+  python scripts/remixmate_cli.py add song.mp3 --name "Artist - Title"
+
   # Create remix using Python-only processing
   python scripts/remixmate_cli.py bridge --base "SongA" --match "SongB" --out-dir runs/session1
 
@@ -233,6 +214,14 @@ Examples:
 
     subparsers = parser.add_subparsers(dest='command', help='Available commands')
 
+    # Add command
+    add_parser = subparsers.add_parser('add', help='Put one of your own audio files in the library')
+    add_parser.add_argument('file', type=Path, metavar='FILE', help='Audio file, for example an MP3 or WAV')
+    add_parser.add_argument('--name', help='Name in the library (default: the file name)')
+    add_parser.add_argument('--split', action='store_true',
+                            help='Also split the song into voice, drums, bass and the rest with Demucs')
+    add_parser.set_defaults(func=cmd_add)
+
     # Bridge command
     bridge_parser = subparsers.add_parser('bridge', help='Create remix using Python-only processing')
     bridge_parser.add_argument('--base', required=True, help='Base song name (vocals source)')
@@ -240,7 +229,7 @@ Examples:
     bridge_parser.add_argument('--out-dir', required=True, help='Output directory for session')
     bridge_parser.add_argument('--preset', choices=['radio', 'club', 'ambient'], default='radio', help='Remix preset style')
     bridge_parser.add_argument('--optimize', action='store_true', help='Use iterative optimization')
-    bridge_parser.add_argument('--online', action='store_true', help='Fetch missing songs via YouTube Music')
+    bridge_parser.add_argument('--online', action='store_true', help='No effect: add missing songs with python -m scripts.download first')
     bridge_parser.set_defaults(func=cmd_bridge)
 
     # Recommend command

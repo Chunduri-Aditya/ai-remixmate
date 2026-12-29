@@ -57,12 +57,15 @@ def sync_transition_spectrum(
     overlap_dur_s: float,
     bass_crossover_hz: float = 150.0,
     max_db: float = 4.0,
+    b_enters: float = 0.0,
 ) -> Tuple[np.ndarray, Optional[Dict]]:
     """Spectrally sync the transition window of a rendered mix.
 
     Target trajectory: cosine ramp from the mean band profile of the material
     just before the window (A-dominant) to the profile just after it
     (B-dominant). Each frame's band energies are nudged toward the target.
+    ``b_enters`` is the point of the window, 0 to 1, where B becomes audible;
+    the ramp starts there, so A alone is not pulled toward a song nobody hears.
 
     Returns (mix, info) — info is None when the window doesn't fit the mix.
     Output length always equals input length; audio outside the window is
@@ -101,18 +104,14 @@ def sync_transition_spectrum(
     frames = power.shape[1]
     current = _band_profiles(power, mel_fb)                      # bands × frames
 
-    # Cosine ramp 0→1 across the window: target morphs A-outro → B-profile
-    r = (1.0 - np.cos(np.linspace(0.0, np.pi, frames))) / 2.0
+    # Cosine ramp 0→1 while both songs sound: target morphs A-outro → B-profile
+    x = (np.linspace(0.0, 1.0, frames) - b_enters) / (1.0 - b_enters)
+    r = (1.0 - np.cos(np.pi * np.clip(x, 0.0, 1.0))) / 2.0
     target = prof_a[:, None] * (1.0 - r)[None, :] + prof_b[:, None] * r[None, :]
 
     gain_cap = 10.0 ** (max_db / 20.0)
     band_gain = np.sqrt(np.clip(target / np.maximum(current, 1e-12), 0.0, None))
     band_gain = np.clip(band_gain, 1.0 / gain_cap, gain_cap)
-
-    # Bass authority stays with the engine's bass swap: no gain below crossover
-    freqs = librosa.fft_frequencies(sr=sr, n_fft=_N_FFT)
-    band_centers = mel_fb @ freqs / np.maximum(mel_fb.sum(axis=1), 1e-12)
-    band_gain[band_centers <= bass_crossover_hz, :] = 1.0
 
     # Transient preservation: drum hits and drops are the frames with high
     # spectral flux — shaping them dulls the punch that makes a drop land.
@@ -141,6 +140,10 @@ def sync_transition_spectrum(
     # Bands → bins: each bin takes the gain of its band mix (normalized weights)
     fb_norm = mel_fb / np.maximum(mel_fb.sum(axis=0, keepdims=True), 1e-12)
     bin_gain = fb_norm.T @ band_gain                              # bins × frames
+    # Bass authority stays with the engine's bass swap: bins up to the crossover
+    # are left alone, and so are bins outside every band
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=_N_FFT)
+    bin_gain[(freqs <= bass_crossover_hz) | (mel_fb.sum(axis=0) <= 0.0)] = 1.0
 
     synced = librosa.istft(stft * bin_gain, hop_length=_HOP, length=w_len)
 
@@ -159,7 +162,9 @@ def sync_transition_spectrum(
     return out, info
 
 
-def apply_spectral_sync(mix: np.ndarray, sr: int, plan) -> Tuple[np.ndarray, Optional[Dict]]:
+def apply_spectral_sync(
+    mix: np.ndarray, sr: int, plan, b_enters: float = 0.0,
+) -> Tuple[np.ndarray, Optional[Dict]]:
     """Config-gated wrapper for the remix tasks (full-output timeline).
 
     The overlap window sits at plan.exit_time_a for plan.transition_seconds
@@ -183,8 +188,13 @@ def apply_spectral_sync(mix: np.ndarray, sr: int, plan) -> Tuple[np.ndarray, Opt
             overlap_dur_s=float(plan.transition_seconds),
             bass_crossover_hz=bass_hz,
             max_db=max_db,
+            b_enters=b_enters,
         )
         if info:
+            # A boost in the window must not use up the headroom the engine left.
+            peak_in, peak_out = float(np.abs(mix).max()), float(np.abs(out).max())
+            if peak_out > peak_in > 0.0:
+                out = (out * (peak_in / peak_out)).astype(np.float32)
             log.info(
                 "Spectral sync: %d frames, mean |gain| %.2f dB (%.1f…%.1f dB)",
                 info["frames"], info["mean_abs_gain_db"],

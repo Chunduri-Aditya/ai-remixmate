@@ -1,6 +1,6 @@
 .toast-area {
   position: fixed;
-  bottom: var(--space-4);
+  bottom: calc(var(--player-bar-height, 68px) + var(--space-4));
   right: var(--space-4);
   z-index: var(--z-toast);
   display: flex;

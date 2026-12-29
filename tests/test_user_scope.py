@@ -127,9 +127,9 @@ def test_legacy_rows_without_user_id_belong_to_local(store):
 
 
 def test_running_jobs_roll_back_to_failed_on_restart(store):
-    """A crashed process cannot leave a job RUNNING: _load_from_db rewrites any
-    RUNNING/PENDING row to FAILED because the executor queue died with the old
-    process. Guards scripts/api/jobs.py::_load_from_db across the SQLAlchemy
+    """A crashed process cannot leave a job RUNNING: the server's startup call to
+    fail_orphaned_jobs rewrites any RUNNING/PENDING row to FAILED because the
+    executor queue died with the old process. Guards it across the SQLAlchemy
     swap — the row must come back FAILED both in memory and on disk.
     """
     from contextlib import closing
@@ -149,6 +149,7 @@ def test_running_jobs_roll_back_to_failed_on_restart(store):
 
     job_store._jobs.clear()
     job_store._load_from_db()
+    job_store.fail_orphaned_jobs()
 
     rolled = job_store.get_job("orphan")
     assert rolled is not None, "orphan row was not reloaded from the store"

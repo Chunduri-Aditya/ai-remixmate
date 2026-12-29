@@ -1,6 +1,12 @@
 # AI RemixMate: showcase
 
-The short version and a local demo. For the capability map, endpoint list and the hard audio problems of the single user app on `main`, read [`PROJECT_OVERVIEW.md`](PROJECT_OVERVIEW.md); it predates `hosted-app`, so its page count and download notes describe `main`. Hosted migration status lives in [`app/STATUS.md`](app/STATUS.md), and the plan in [`app/DEPLOYMENT_PLAN.md`](app/DEPLOYMENT_PLAN.md).
+**Start with the demo page:** open [`docs/showcase/index.html`](docs/showcase/index.html) in a browser. It says in plain words what the program does and shows a recorded run. To run the same demo yourself:
+
+```bash
+./scripts/demo.sh
+```
+
+The rest of this file is the technical short version, written for the `hosted-app` branch. For the capability map, endpoint list and the hard audio problems of the single user app on `main`, read [`PROJECT_OVERVIEW.md`](PROJECT_OVERVIEW.md); it predates `hosted-app`, so its page count and download notes describe `main`. Hosted migration status lives in [`app/STATUS.md`](app/STATUS.md), and the plan in [`app/DEPLOYMENT_PLAN.md`](app/DEPLOYMENT_PLAN.md).
 
 ## What it is
 
@@ -47,7 +53,7 @@ cd frontend && npx tsc --noEmit && npx vitest run && npx eslint . --max-warnings
 ./start.sh
 ```
 
-Measured on 2026-09-30 on `hosted-app` at `bd1c446`, the cookie method guard (2 backend tests and 1 vitest more than `aef279f`):
+Old numbers, kept as a record: measured on 2026-09-30 on `hosted-app` at `bd1c446`, the cookie method guard (2 backend tests and 1 vitest more than `aef279f`). Run the commands in [DEVELOPING.md](DEVELOPING.md) for today's numbers.
 
 | Check | Result |
 |---|---|
@@ -72,7 +78,6 @@ Measured on 2026-09-30 on `hosted-app` at `bd1c446`, the cookie method guard (2 
 - **Seed catalog is 3 tracks.** ccMixter refuses every content download, so catalog growth needs another fetch path or source.
 - **Postgres** was verified on a container during Phase 5; the hosted mode simulation ran on SQLite.
 - `main` still exposes the old download path with no auth on any endpoint; `hosted-app` is the answer and is not merged back.
-- Engine items not built yet: transition effects on the stem blend path, preview parity with the full render, chain renders that hard cut a truncated last song (the two song path fades a truncated song B over 3 s at `scripts/api/task_modules/remix.py:436`; the chain loader at `:566` loads each song with `duration=max_s` and applies no fade).
 
 ## Layout
 

@@ -54,3 +54,13 @@
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+/* Sign in is on at one end and off at the other (AppShell.tsx) */
+.app-shell__config-error {
+  margin: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-crimson-500);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}

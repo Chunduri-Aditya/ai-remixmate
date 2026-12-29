@@ -83,6 +83,8 @@ function WaveformPlayer({ src, songA, songB, jobId }: WaveformPlayerProps) {
       barGap:        1,
       barRadius:     2,
       url:           src,
+      // The API may live on another domain; the session cookie must go along.
+      fetchParams:   { credentials: 'include' },
     })
     ws.on('ready', () => setDuration(ws.getDuration()))
     ws.on('timeupdate', (t: number) => {
@@ -152,7 +154,7 @@ function MixCard({ job }: MixCardProps) {
     tempo_ratio?: number
     exit_bar_a?: number
     entry_bar_b?: number
-    duration?: number
+    duration_sec?: number
     lufs?: number
     credits?: Array<{
       song?: string
@@ -173,7 +175,7 @@ function MixCard({ job }: MixCardProps) {
     : null
 
   // Song-pair context for feedback telemetry (SELF_IMPROVING_DJ_RESEARCH.md
-  // §3) — dj_chain jobs carry songs[] instead of song_a/song_b; first/last
+  // §3) — chain jobs carry songs[] instead of song_a/song_b; first/last
   // is an approximation (Stage A doesn't need per-adjacent-pair granularity
   // yet, that's a Stage B/C refinement if the aggregate signal looks worth it).
   const feedbackMeta = job.meta as { song_a?: string; song_b?: string; songs?: string[] } | undefined
@@ -184,7 +186,7 @@ function MixCard({ job }: MixCardProps) {
       ? feedbackMeta.songs[feedbackMeta.songs.length - 1]
       : undefined)
 
-  const isChain   = job.type === 'dj_chain'
+  const isChain   = Array.isArray(feedbackMeta?.songs)   // a chain is a dj_remix job too
   const TypeIcon  = isChain ? GitBranch : GitMerge
 
   const harPct = result?.harmonic_score !== undefined
@@ -275,7 +277,7 @@ function MixCard({ job }: MixCardProps) {
             {result.entry_bar_b  !== undefined && <><span className="text-muted">Entry bar B</span><span className="font-mono">{result.entry_bar_b}</span></>}
             {result.tempo_ratio  !== undefined && <><span className="text-muted">Tempo ratio</span><span className="font-mono">{result.tempo_ratio.toFixed(3)}</span></>}
             {result.lufs         !== undefined && <><span className="text-muted">LUFS</span><span className="font-mono">{result.lufs.toFixed(1)}</span></>}
-            {result.duration     !== undefined && <><span className="text-muted">Duration</span><span className="font-mono">{formatDuration(result.duration)}</span></>}
+            {result.duration_sec     !== undefined && <><span className="text-muted">Duration</span><span className="font-mono">{formatDuration(result.duration_sec)}</span></>}
           </div>
           {Array.isArray(result.credits) && result.credits.length > 0 && (
             <div className="mv-credits">
@@ -314,29 +316,27 @@ export default function MixVault() {
   const navigate = useNavigate()
   const [showPreviews, setShowPreviews] = useState(false)
   const jobs     = useAppStore((s) => s.jobs)
-  const upsertJob = useAppStore((s) => s.upsertJob)
+  const mergeJobs = useAppStore((s) => s.mergeJobs)
 
   useEffect(() => {
-    // Ask the server for exactly the completed remixes and chains. Fetching the
+    // Ask the server for exactly the completed mixes (a chain is a dj_remix job
+    // too). Fetching the
     // unfiltered list and filtering here only ever saw the newest `limit` jobs,
     // so a busy job store (hundreds of analyze/download rows) pushed every real
     // mix out of the window and the page rendered its empty state instead.
-    Promise.all([
-      jobsApi.list({ jobType: 'dj_remix', status: 'done', limit: 100 }),
-      jobsApi.list({ jobType: 'dj_chain', status: 'done', limit: 100 }),
-    ])
-      .then(([remixes, chains]) => [...remixes, ...chains].forEach(upsertJob))
+    jobsApi.list({ jobType: 'dj_remix', status: 'done', limit: 100 })
+      .then(mergeJobs)
       .catch((err) => {
         console.warn('[MixVault] could not load completed mixes', err)
       })
-  }, [upsertJob])
+  }, [mergeJobs])
 
   const mixes = useMemo(
     () =>
       Object.values(jobs)
         .filter(
           (j) =>
-            (j.type === 'dj_remix' || j.type === 'dj_chain') &&
+            j.type === 'dj_remix' &&
             j.status === 'COMPLETED' &&
             j.result?.expired !== true &&
             (!j.meta?.preview || showPreviews),
@@ -348,7 +348,7 @@ export default function MixVault() {
   const previewCount = useMemo(
     () =>
       Object.values(jobs).filter(
-        (j) => (j.type === 'dj_remix') && j.status === 'COMPLETED' && j.meta?.preview,
+        (j) => j.type === 'dj_remix' && j.status === 'COMPLETED' && j.result?.expired !== true && j.meta?.preview,
       ).length,
     [jobs],
   )

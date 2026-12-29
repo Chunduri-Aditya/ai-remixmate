@@ -376,17 +376,10 @@ class TestClashPathBassSwap:
             s.phrase_boundaries = [s.bars[32][0], s.bars[64][0], s.bars[96][0]]
             return s
 
-        # Force psychoacoustic_consonance to return a clashing score
-        with patch(
-            "scripts.core.dj_analysis.psychoacoustic_consonance" if False else
-            "scripts.core.key_detection.psychoacoustic_consonance",
-            return_value=0.10,   # well below the 0.35 threshold
-        ):
-            # Mock at the point of import inside plan_transition
-            with patch("scripts.core.key_detection.psychoacoustic_consonance", return_value=0.10):
-                song_a = _song("C", "major", camelot="8B")
-                song_b = _song("F#", "minor", camelot="11A")  # distant on wheel
-                plan = plan_transition(song_a, song_b, transition_bars=16)
+        song_a = _song("C", "major", camelot="8B")
+        song_b = _song("F#", "major", camelot="2B")   # the far side of the wheel
+        plan = plan_transition(song_a, song_b, transition_bars=16)
+        assert plan.transition_bars == 8, "a clash must shorten the overlap"
 
         # After shortening (16→8 bars), midpoint should be 4
         expected_swap_bar = plan.transition_bars // 2

@@ -59,7 +59,7 @@ def _plan(
         transition_seconds=transition_seconds,
         bpm_a=bpm_a,
         bpm_b=bpm_b,
-        tempo_shift_ratio=bpm_b / bpm_a if bpm_a > 0 else 1.0,
+        tempo_shift_ratio=bpm_a / bpm_b if bpm_b > 0 else 1.0,
         eq=_eq(),
     )
 
@@ -149,7 +149,7 @@ class TestTimeStretch:
         result = _time_stretch(sig, 0.0)
         assert np.array_equal(result, sig), (
             "_time_stretch(sig, 0.0) should return the input array unchanged "
-            "(ratio clamped to 1.0, hits the < 0.02 passthrough)"
+            "(ratio clamped to 1.0, inside the no stretch band)"
         )
 
     def test_nan_ratio_returns_input_unchanged(self):
@@ -163,6 +163,33 @@ class TestTimeStretch:
         # inf clamped to _MAX_STRETCH (2.0) — NOT the passthrough, but must not crash
         assert result is not None
         assert np.all(np.isfinite(result))
+
+    @staticmethod
+    def _groove(seconds: float = 12.0) -> np.ndarray:
+        """A drum loop over a chord at 126 BPM: attacks and held notes together."""
+        from scripts.core.beat_synth import render_beat
+        t = np.arange(int(seconds * 44100)) / 44100
+        chord = sum(0.08 * np.sin(2 * np.pi * hz * t) for hz in (220.0, 261.6, 329.6))
+        drums = render_beat(126.0, genre="house", bars=8, sr=44100, intensity=0.4, build_up=False)
+        return (chord + drums[: len(t)]).astype(np.float32)
+
+    @pytest.mark.parametrize("ratio, semitones", [(120 / 126, 0.0), (1.06, 0.0), (120 / 126, -2.0), (1.0, 1.0)])
+    def test_stretch_and_shift_keep_the_level(self, ratio, semitones):
+        """The plain phase vocoder lost about 3 dB per pass, so song B came out
+        much quieter than song A after every transition."""
+        from scripts.core.mastering import compute_lufs
+        sig = self._groove()
+        out = _time_stretch(sig, ratio, semitones)
+        change = compute_lufs(out, 44100) - compute_lufs(sig, 44100)
+        assert abs(change) < 1.0, f"level moved by {change:.1f} LU"
+
+    def test_shift_moves_the_pitch_and_the_ratio_sets_the_length(self):
+        t = np.arange(6 * 44100) / 44100
+        out = _time_stretch(np.sin(2 * np.pi * 440.0 * t).astype(np.float32), 0.95, -2.0)
+        assert len(out) == pytest.approx(len(t) / 0.95, abs=64)
+        mid = out[44100: 5 * 44100] * np.hanning(4 * 44100)
+        peak_hz = np.argmax(np.abs(np.fft.rfft(mid))) / 4.0
+        assert peak_hz == pytest.approx(440.0 * 2 ** (-2 / 12), abs=1.0)
 
 
 # ---------------------------------------------------------------------------

@@ -70,7 +70,7 @@ class TestStructureEndpoint:
 
         # Two separate bindings need patching: _require_song() (in
         # scripts/api/routers/_helpers.py) reads its own module-level
-        # LIBRARY_DIR, and song_dir()/_load_song_audio() (called dynamically
+        # LIBRARY_DIR, and song_dir()/load_source_audio() (called dynamically
         # inside the endpoint) read scripts.core.paths.LIBRARY_DIR — same
         # dual-patch requirement test_router_smoke.py's router tests hit.
         monkeypatch.setattr(paths_mod, "LIBRARY_DIR", lib)

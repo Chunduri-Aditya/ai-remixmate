@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -44,11 +44,23 @@ try:
     _HP_START_HZ: float     = getattr(getattr(_cfg, "dj", None), "hp_filter_start_hz", 400.0)
     _HP_END_HZ: float       = getattr(getattr(_cfg, "dj", None), "hp_filter_end_hz", 80.0)
     _BASS_CROSSOVER: float  = getattr(getattr(_cfg, "dj", None), "bass_crossover_hz", 150.0)
+    _MAX_PITCH_SHIFT: int   = int(_cfg.remix.max_pitch_shift_semitones)
 except Exception:
     _TRANSITION_BARS = 16
     _HP_START_HZ     = 400.0
     _HP_END_HZ       = 80.0
     _BASS_CROSSOVER  = 150.0
+    _MAX_PITCH_SHIFT = 3
+
+
+# Below this key fit two songs clash: the plan shortens the overlap and the
+# renderer sweeps A out instead of echoing it. Four wheel steps or more.
+_CLASH_SCORE = 0.35
+
+# A section's own key counts from this confidence, (r + 1) / 2 of the profile
+# correlation r. Twelve random numbers still reach 0.80 in 3 of 10 cases, while
+# a clear key passes it almost always; not tuned on labelled songs.
+_MIN_SECTION_KEY_CONF = 0.80
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +72,7 @@ class Beat:
     """A single beat in a track."""
     index: int              # 0-based beat number
     time: float             # seconds from start
-    bar: int                # which bar this beat falls in (0-based)
+    bar: int                # which bar this beat falls in (0-based; -1 = pickup before bar 0)
     beat_in_bar: int        # 1–4 (position within the bar)
 
 
@@ -121,6 +133,8 @@ class SongStructure:
     # exactly as before for backward compatibility. Empty when segment
     # detection wasn't run or failed.
     key_segments: List[Any] = field(default_factory=list, compare=False, repr=False)
+    # Mean 12 note chroma of the track, for the tonal interval score of a plan
+    mean_chroma: Optional[List[float]] = field(default=None, compare=False, repr=False)
     energy_mean:         float = 0.0
     energy_std:          float = 0.0
     drop_position:       Optional[float] = None
@@ -287,6 +301,10 @@ def analyze_structure(
         preserves prior behaviour — both fall back to spectral proxies /
         "no data" when the caller has no stems on hand.
     """
+    from scripts.core.key_detection import _VALID_PROFILES
+    if key_profile not in _VALID_PROFILES:
+        raise ValueError(f"unknown key profile {key_profile!r}, use one of {sorted(_VALID_PROFILES)}")
+
     try:
         import librosa
     except ImportError:
@@ -306,19 +324,16 @@ def analyze_structure(
     beat_times  = _beat_result.beat_times
 
     # ── 2. Build bar grid (4 beats per bar) ───────────────────────────
-    beats: List[Beat] = []
-    bars: List[Tuple[float, float]] = []
-
-    for i, t in enumerate(beat_times):
-        bar_index = i // 4
-        beat_in_bar = (i % 4) + 1
-        beats.append(Beat(index=i, time=float(t),
-                          bar=bar_index, beat_in_bar=beat_in_bar))
-
-    for bar_idx in range(len(beat_times) // 4):
-        b_start = beat_times[bar_idx * 4]
-        b_end   = beat_times[min(bar_idx * 4 + 4, len(beat_times) - 1)]
-        bars.append((float(b_start), float(b_end)))
+    if _beat_result.backend == "beat_this" and len(_beat_result.downbeat_times) >= 2:
+        beats, bars = _bars_from_downbeats(beat_times, _beat_result.downbeat_times)
+    else:
+        beats = [Beat(index=i, time=float(t), bar=i // 4, beat_in_bar=(i % 4) + 1)
+                 for i, t in enumerate(beat_times)]
+        bars = []
+        for bar_idx in range(len(beat_times) // 4):
+            b_start = beat_times[bar_idx * 4]
+            b_end   = beat_times[min(bar_idx * 4 + 4, len(beat_times) - 1)]
+            bars.append((float(b_start), float(b_end)))
 
     total_bars = len(bars)
     if total_bars == 0:
@@ -383,7 +398,7 @@ def analyze_structure(
     # ── Phrase boundaries (SSM novelty + bar-grid snap) ─────────────
     # Pass beat_frames and downbeat_times from the BeatResult so that:
     #  1. The redundant beat_track() call inside _detect_phrase_boundaries is skipped.
-    #  2. Raw SSM times are snapped to the nearest 8/16/32-bar downbeat (Stage 2B).
+    #  2. Raw SSM times are snapped to a nearby 8-bar downbeat (Stage 2B).
     struct.phrase_boundaries = _detect_phrase_boundaries(
         audio, sr, bpm,
         beat_frames=beat_frames,
@@ -407,6 +422,7 @@ def analyze_structure(
         struct.mode           = kr.mode
         struct.camelot        = kr.camelot
         struct.key_confidence = float(kr.confidence)
+        struct.mean_chroma    = kr.chroma_vector if kr.key_name else None
         log.info(
             "Key (profile=%s): %s %s (%s) conf=%.2f",
             key_profile, kr.key_name, kr.mode, kr.camelot, kr.confidence,
@@ -483,6 +499,36 @@ def analyze_structure(
     return struct
 
 
+def _bars_from_downbeats(
+    beat_times: np.ndarray, downbeat_times: np.ndarray,
+) -> Tuple[List[Beat], List[Tuple[float, float]]]:
+    """Beats and bars from downbeats a model predicted: a bar runs from one
+    downbeat to the next, so a pickup before the first one shifts nothing."""
+    downs = np.sort(np.asarray(downbeat_times, dtype=np.float64))
+    bars = [(float(s), float(e)) for s, e in zip(downs[:-1], downs[1:], strict=True)]
+    # 20 ms early still counts as on the downbeat
+    bar_of = np.searchsorted(downs, np.asarray(beat_times) + 0.02, side="right") - 1
+    pickup = int(np.sum(bar_of < 0))
+    beats: List[Beat] = []
+    for i, (t, bar) in enumerate(zip(beat_times, bar_of, strict=True)):
+        if bar < 0:
+            in_bar = max(1, 5 - (pickup - i))
+        else:
+            in_bar = beats[-1].beat_in_bar + 1 if beats and beats[-1].bar == bar else 1
+        beats.append(Beat(index=i, time=float(t), bar=int(bar), beat_in_bar=in_bar))
+    return beats, bars
+
+
+def find_phrase_boundaries(audio: np.ndarray, sr: int) -> list:
+    """Phrase boundary times (seconds, on the bar grid) over the whole of `audio`."""
+    from scripts.core.beat_tracker import get_configured_tracker
+    result = get_configured_tracker().track(audio, sr)
+    return _detect_phrase_boundaries(
+        audio, sr, result.bpm,
+        beat_frames=result.beat_frames, downbeat_times=result.downbeat_times,
+    )
+
+
 def _minimal_structure(audio: np.ndarray, sr: int) -> SongStructure:
     """Fallback structure when librosa is unavailable."""
     duration = len(audio) / sr
@@ -520,6 +566,9 @@ def _label_sections(
       • Sustained low energy in middle → break
       • Transitions rising to high energy → build
       • Everything else → verse
+
+    A run shorter than min_section_bars joins the section before it (the first
+    one joins the section after it), so the sections cover every bar.
     """
     n = len(energies)
     if n == 0:
@@ -568,36 +617,35 @@ def _label_sections(
         if smoothed[i] < mean_e + 0.1:
             raw[i] = "outro"
 
-    # Merge consecutive same-label bars into sections
-    sections: List[Section] = []
-    if not raw:
-        return sections
+    # Merge consecutive same-label bars into runs: [label, first bar, end bar]
+    runs: List[list] = []
+    for i, label in enumerate(raw):
+        if runs and runs[-1][0] == label:
+            runs[-1][2] = i + 1
+        else:
+            runs.append([label, i, i + 1])
 
-    current_type  = raw[0]
-    current_start = 0
+    kept: List[list] = []
+    for label, start, end in runs:
+        if kept and end - start < min_section_bars:
+            kept[-1][2] = end
+        elif len(kept) == 1 and kept[0][2] - kept[0][1] < min_section_bars:
+            kept[0] = [label, kept[0][1], end]
+        else:
+            kept.append([label, start, end])
 
-    for i in range(1, len(raw) + 1):
-        label = raw[i] if i < len(raw) else None
-        if label != current_type or i == len(raw):
-            length = i - current_start
-            if length >= min_section_bars:
-                s_time = bars[current_start][0] if current_start < len(bars) else 0.0
-                e_time = bars[min(i, len(bars)) - 1][1] if i <= len(bars) else bars[-1][1]
-                avg_e  = float(np.mean(energies[current_start:i]))
-                avg_c  = float(np.mean(centroids[current_start:i]))
-                sections.append(Section(
-                    type=current_type,
-                    start_bar=current_start,
-                    end_bar=i,
-                    start_time=s_time,
-                    end_time=e_time,
-                    avg_energy=avg_e,
-                    avg_spectral=avg_c,
-                ))
-            current_type  = label or current_type
-            current_start = i
-
-    return sections
+    return [
+        Section(
+            type=label,
+            start_bar=start,
+            end_bar=end,
+            start_time=bars[start][0],
+            end_time=bars[end - 1][1],
+            avg_energy=float(np.mean(energies[start:end])),
+            avg_spectral=float(np.mean(centroids[start:end])),
+        )
+        for label, start, end in kept
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +660,7 @@ def _snap_to_bar_grid(
 ) -> list:
     """
     Snap raw SSM phrase-boundary times to the nearest downbeat that is also
-    a multiple of a preferred phrase length (8 or 16 bars) from the song start.
+    a multiple of a phrase length (8 bars) from the song start.
 
     A DJ never drops a track mid-bar.  SSM novelty catches structurally
     interesting moments but their timestamps drift off the bar grid by
@@ -622,7 +670,7 @@ def _snap_to_bar_grid(
       For each raw boundary time:
         1. Find all downbeats within ±2 bars of the raw time.
         2. Among those candidates, prefer ones that fall on a multiple of
-           preferred_lengths_bars bars from song start (8, 16, 32…).
+           preferred_lengths_bars bars from song start.
         3. If no candidate aligns to a preferred length, take the nearest
            downbeat.
 
@@ -633,7 +681,8 @@ def _snap_to_bar_grid(
     downbeat_times : np.ndarray
         Downbeat times from BeatResult (beat 1 of each bar), shape (M,).
     preferred_lengths_bars : list[int]
-        Bar lengths to prefer for snapping.  Default [8, 16, 32].
+        Bar lengths to prefer for snapping.  Default [8], which 16 and 32 bar
+        phrases also land on.
     bar_duration_s : float
         Duration of one bar in seconds.  Used to compute the ±2-bar window.
         If 0.0, computed from median interval between downbeats.
@@ -644,7 +693,7 @@ def _snap_to_bar_grid(
         Bar-grid-aligned boundary times, deduplicated, sorted.
     """
     if preferred_lengths_bars is None:
-        preferred_lengths_bars = [8, 16, 32]
+        preferred_lengths_bars = [8]
 
     if len(downbeat_times) == 0 or len(boundary_times) == 0:
         return list(boundary_times)
@@ -727,7 +776,7 @@ def _detect_phrase_boundaries(
       4. Apply 8×8 checkerboard kernel along the diagonal → novelty curve.
       5. Peak-pick with minimum 8-beat gap (= 2 bars).
       6. Convert peak beat indices → seconds.
-      7. Snap each raw boundary to the nearest 8/16/32-bar downbeat (Stage 2B).
+      7. Snap each raw boundary to a nearby 8-bar downbeat (Stage 2B).
 
     Args:
         beat_frames: Pre-computed beat frame indices from the outer analysis.
@@ -785,7 +834,6 @@ def _detect_phrase_boundaries(
             raw_boundaries = _snap_to_bar_grid(
                 raw_boundaries,
                 np.asarray(downbeat_times, dtype=np.float64),
-                preferred_lengths_bars=[8, 16, 32],
                 bar_duration_s=bar_duration_s,
             )
 
@@ -805,6 +853,7 @@ def plan_transition(
     song_b: SongStructure,
     transition_bars: Optional[int] = None,
     phrase_size: int = 8,
+    can_shift_key: bool = False,
 ) -> TransitionPlan:
     """
     Plan a DJ transition from Song A (outgoing) to Song B (incoming).
@@ -817,9 +866,12 @@ def plan_transition(
         Analysed structure of the incoming track.
     transition_bars : int, optional
         How many bars the overlap should be.  If None, auto-selects based on
-        section lengths.  Always rounded to the nearest phrase_size.
+        section lengths.  Always rounded up to a multiple of phrase_size.
     phrase_size : int
         Phrase boundary size (default 8 bars).
+    can_shift_key : bool
+        True when the render moves Song B by ``suggested_pitch_shift`` (the stem
+        blend does). The keys are then judged as they will sound, after the shift.
 
     Returns
     -------
@@ -880,57 +932,48 @@ def plan_transition(
     ratio = bpm_a / bpm_b if bpm_a > 0 and bpm_b > 0 else 1.0
     transition_seconds = transition_bars * (60.0 / bpm_a) * 4
 
-    # ── Psychoacoustic consonance — computed FIRST so shortening applies
-    #    before EQPlan is built (otherwise bass_swap_bar lands at the end of
-    #    the shortened window instead of the midpoint, disabling bass-swap
-    #    exactly when keys clash).
-    harmonic_score: float = 0.5
-    try:
-        from scripts.core.key_detection import psychoacoustic_consonance
+    # ── Pitch shift suggestion (Camelot-based) ──────────────────────────────
+    from scripts.core.key_detection import NOTE_NAMES, key_consonance, pitch_shift_for_camelot
 
-        # Prefer the LOCAL phrase key at the actual exit/entry points over
-        # the whole-track key (DJ_ENGINE_IMPROVEMENT_PLAN.md §1.3) — a track
-        # that modulates key mid-song can have a transition point whose real
-        # local key disagrees with the track-wide average. Falls back to the
-        # whole-track key/mode (unchanged behaviour) when per-section data is
-        # missing or too uncertain to trust — gated by confidence, not just
-        # presence, so a low-confidence segment guess can't override a
-        # perfectly good whole-track detection.
-        _MIN_SECTION_KEY_CONF = 0.35
+    suggested_pitch_shift = 0.0
+    if song_a.camelot and song_b.camelot:
+        suggested_pitch_shift = float(
+            pitch_shift_for_camelot(song_b.camelot, song_a.camelot, _MAX_PITCH_SHIFT)
+        )
+        log.info(
+            "Suggested pitch shift: %+.1f semitones (%s→%s)",
+            suggested_pitch_shift, song_b.camelot, song_a.camelot,
+        )
 
-        def _local_key(song: "SongStructure", t: float) -> Tuple[str, str]:
-            for sec in song.sections:
-                if sec.start_time <= t < sec.end_time and sec.key_confidence >= _MIN_SECTION_KEY_CONF:
-                    return sec.key_name, sec.mode
-            return song.key_name, song.mode
+    # ── Key fit — computed before the EQPlan is built, otherwise
+    #    bass_swap_bar lands at the end of the shortened window instead of the
+    #    midpoint, disabling the bass swap exactly when the keys clash.
+    #
+    # Prefer the LOCAL phrase key at the actual exit/entry points over the
+    # whole-track key (DJ_ENGINE_IMPROVEMENT_PLAN.md §1.3) — a track that
+    # modulates key mid-song can have a transition point whose real local key
+    # disagrees with the track-wide average. Falls back to the whole-track key
+    # when per-section data is missing or too uncertain to trust.
+    def _local_key(song: "SongStructure", t: float) -> Tuple[str, str]:
+        for sec in song.sections:
+            if sec.start_time <= t < sec.end_time and sec.key_confidence >= _MIN_SECTION_KEY_CONF:
+                return sec.key_name, sec.mode
+        return song.key_name, song.mode
 
-        key_a, mode_a = _local_key(song_a, exit_time)
-        key_b, mode_b = _local_key(song_b, entry_time)
-        harmonic_score = psychoacoustic_consonance(key_a, mode_a, key_b, mode_b)
-        # Shorten the transition window when consonance is low to reduce clash
-        if harmonic_score < 0.35 and transition_bars >= 16:
-            old_bars = transition_bars
-            transition_bars = ((8 + phrase_size - 1) // phrase_size) * phrase_size
-            transition_seconds = transition_bars * (60.0 / bpm_a) * 4
-            log.info(
-                "Harmonic clash (consonance=%.2f, %s %s→%s %s): "
-                "shortened transition %d→%d bars",
-                harmonic_score,
-                key_a, mode_a,
-                key_b, mode_b,
-                old_bars, transition_bars,
-            )
-        else:
-            log.info(
-                "Psychoacoustic consonance: %.2f (%s %s → %s %s)",
-                harmonic_score,
-                key_a, mode_a,
-                key_b, mode_b,
-            )
-    except Exception as exc:
-        log.debug("Consonance computation failed: %s", exc)
+    key_a, mode_a = _local_key(song_a, exit_time)
+    key_b, mode_b = _local_key(song_b, entry_time)
+    if can_shift_key and key_b in NOTE_NAMES:
+        key_b = NOTE_NAMES[(NOTE_NAMES.index(key_b) + int(suggested_pitch_shift)) % 12]
+    harmonic_score = key_consonance(key_a, mode_a, key_b, mode_b)
+    log.info("Key fit: %.2f (%s %s → %s %s)", harmonic_score, key_a, mode_a, key_b, mode_b)
+    # Shorten the transition window when the keys clash
+    if harmonic_score < _CLASH_SCORE and transition_bars >= 16:
+        old_bars = transition_bars
+        transition_bars = ((8 + phrase_size - 1) // phrase_size) * phrase_size
+        log.info("Harmonic clash: shortened transition %d→%d bars", old_bars, transition_bars)
+        transition_seconds = transition_bars * (60.0 / bpm_a) * 4
 
-    # --- EQ plan (built AFTER consonance shortening so bass_swap_bar
+    # --- EQ plan (built AFTER the clash shortening so bass_swap_bar
     #     always lands at the midpoint of the final transition window) ---
     # Volume fade bars span the FULL window (0 → transition_bars) so the
     # equal-power crossfade in DJEngine.render() controls amplitude — these
@@ -973,21 +1016,6 @@ def plan_transition(
         except Exception as exc:
             log.debug("TIV scoring failed (chroma unavailable?): %s", exc)
 
-    # ── Pitch shift suggestion (Camelot-based) ──────────────────────────────
-    suggested_pitch_shift = 0.0
-    if song_a.camelot and song_b.camelot:
-        try:
-            from scripts.core.key_detection import pitch_shift_for_camelot
-            suggested_pitch_shift = float(
-                pitch_shift_for_camelot(song_b.camelot, song_a.camelot)
-            )
-            log.info(
-                "Suggested pitch shift: %+.1f semitones (%s→%s)",
-                suggested_pitch_shift, song_b.camelot, song_a.camelot,
-            )
-        except Exception as exc:
-            log.debug("Pitch shift suggestion failed: %s", exc)
-
     plan = TransitionPlan(
         exit_bar_a=exit_bar,
         exit_time_a=exit_time,
@@ -1006,3 +1034,45 @@ def plan_transition(
 
     log.info(str(plan))
     return plan
+
+
+# Above these a pair gets a warning. Set on made up audio only, not on real songs.
+_BIG_TEMPO_CHANGE = 0.08    # change of song B's speed
+_BAR_DRIFT_S = 0.100        # distance of a bar start from an even grid, 95th percentile
+_BAR_JUMP = 0.05            # a bar this much longer or shorter than its neighbours is a tracking slip
+
+
+def _bar_drift(song: SongStructure) -> float:
+    """How far the bars wander from an even grid, in seconds.
+
+    The beat tracker can slip half a beat onto the off beat and back, for example
+    when a melody joins an off beat bass. That is one odd bar length, not a change of tempo,
+    so such a bar gets the usual length of the bars around it first.
+    """
+    from scipy.ndimage import median_filter
+
+    lengths = np.diff([start for start, _ in song.bars])
+    if len(lengths) < 4:
+        return 0.0
+    usual = median_filter(lengths, 9, mode="nearest")
+    lengths = np.where(np.abs(lengths - usual) > _BAR_JUMP * usual, usual, lengths)
+    starts, count = np.cumsum(lengths), np.arange(len(lengths))
+    return float(np.percentile(np.abs(starts - np.polyval(np.polyfit(count, starts, 1), count)), 95))
+
+
+def mix_warnings(names: Sequence[str], songs: Sequence[SongStructure],
+                 harmonic_score: float, tempo_ratio: float) -> List[str]:
+    """Why this pair may mix poorly, in plain words; empty when nothing stands out.
+
+    Only tells: the plan and the audio stay as they are.
+    """
+    found = []
+    if 0.0 <= harmonic_score < _CLASH_SCORE:
+        found.append("The keys of the two songs clash, so they can sound out of tune while both play.")
+    if abs(1.0 - tempo_ratio) > _BIG_TEMPO_CHANGE:
+        found.append(f"The speeds are far apart: {names[1]} plays at {tempo_ratio * 100:.0f} percent "
+                     "of its own speed, which can sound unnatural.")
+    for name, song in zip(names, songs, strict=True):
+        if _bar_drift(song) > _BAR_DRIFT_S:
+            found.append(f"The tempo of {name} is not steady, so its beat can drift away from the other song's.")
+    return found

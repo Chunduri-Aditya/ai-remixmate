@@ -8,7 +8,7 @@ import { AuthProvider } from './shell/AuthProvider'
 import { RootErrorBoundary } from './components/RootErrorBoundary'
 import { ToastProvider } from './components/Toast'
 import { useToast } from './components/toastContext'
-import { ApiError } from './lib/api'
+import { ApiError, errorText } from './lib/api'
 import { supabase } from './lib/supabase'
 
 // The widget renders without the shell — it is meant to float beside a DAW
@@ -55,8 +55,8 @@ function QueryLayer({ children }: { children: ReactNode }) {
   const [queryClient] = useState(() =>
     createQueryClient((error) => {
       if (isSilentError(error)) return
-      const message = error instanceof Error && error.message ? error.message : 'Request failed'
-      pushRef.current({ level: 'error', message })
+      console.error(error)   // the full text; the toast gets one plain sentence
+      pushRef.current({ level: 'error', message: errorText(error) })
     }),
   )
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

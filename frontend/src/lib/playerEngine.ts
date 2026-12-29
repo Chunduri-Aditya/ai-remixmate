@@ -20,13 +20,18 @@ class PlayerEngine {
   private filters: Record<EqBand, BiquadFilterNode> | null = null
   private gainNode: GainNode | null = null
   analyser: AnalyserNode | null = null
+  // Settings made before the first play, when there is no graph to hold them.
+  private volume = 0.8
+  private eq: Record<EqBand, number> = { bass: 0, mid: 0, treble: 0 }
 
   private timeListeners = new Set<Listener>()
   private endedListeners = new Set<Listener>()
 
   constructor() {
     this.audio = new Audio()
-    this.audio.crossOrigin = 'anonymous'
+    // Sends the session cookie to an API on another domain, and still lets the
+    // analyser read the samples (the API names the allowed origins).
+    this.audio.crossOrigin = 'use-credentials'
     this.audio.preload = 'auto'
     this.audio.addEventListener('timeupdate', () => this.timeListeners.forEach((l) => l()))
     this.audio.addEventListener('durationchange', () => this.timeListeners.forEach((l) => l()))
@@ -54,12 +59,14 @@ class PlayerEngine {
     treble.type = 'highshelf'
     treble.frequency.value = 8000
     this.gainNode = this.ctx.createGain()
-    this.gainNode.gain.value = 0.8
+    this.gainNode.gain.value = this.volume
+    this.audio.volume = 1   // the gain node carries the level from here on
     this.analyser = this.ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0.82
     src.connect(bass).connect(mid).connect(treble).connect(this.gainNode).connect(this.analyser).connect(this.ctx.destination)
     this.filters = { bass, mid, treble }
+    for (const band of Object.keys(this.eq) as EqBand[]) this.filters[band].gain.value = this.eq[band]
   }
 
   async play(url?: string) {
@@ -77,11 +84,13 @@ class PlayerEngine {
   }
 
   setEq(band: EqBand, db: number) {
+    this.eq[band] = db
     if (this.filters) this.filters[band].gain.value = db
   }
 
   setVolume(v: number) {
     const clamped = Math.min(1, Math.max(0, v))
+    this.volume = clamped
     if (this.gainNode) this.gainNode.gain.value = clamped
     else this.audio.volume = clamped
   }

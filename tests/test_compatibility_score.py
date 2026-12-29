@@ -72,6 +72,26 @@ class TestHardDealbreakers:
         assert result["compatible"] is False
 
 
+class TestRingChange:
+    """A letter change on the Camelot wheel (minor to major) is not a clash by itself."""
+
+    def test_relative_major_minor_is_compatible(self, client):
+        """8A and 8B are A minor and C major: the same seven notes."""
+        a = TrackMetadata(bpm=128, camelot="8A", energy=0.6)
+        b = TrackMetadata(bpm=128, camelot="8B", energy=0.6)
+        result = client.compatibility_score(a, b)
+        assert result["key_score"] == 0.85
+        assert result["compatible"] is True
+
+    def test_far_ring_change_still_vetoes(self, client):
+        """8B to 3A is C major to A# minor, five steps and a ring change away."""
+        a = TrackMetadata(bpm=128, camelot="8B", energy=0.6)
+        b = TrackMetadata(bpm=128, camelot="3A", energy=0.6)
+        result = client.compatibility_score(a, b)
+        assert result["key_score"] == 0.0
+        assert result["compatible"] is False
+
+
 class TestNewDimensions:
     def test_genre_proximity_identical_genres(self, client):
         a = TrackMetadata(bpm=128, camelot="8A", genres=["house"])

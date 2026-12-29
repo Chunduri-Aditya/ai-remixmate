@@ -183,6 +183,7 @@ def delete_account():
         files_left = user_out.exists() and any(user_out.iterdir())
         return bool(
             remaining_jobs
+            or job_store.count_stored_user_jobs(uid)
             or remaining_crates["crates"]
             or remaining_crates["favorites"]
             or files_left

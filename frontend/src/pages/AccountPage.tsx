@@ -5,26 +5,16 @@
    ============================================================ */
 import { useState } from 'react'
 import { UserRound } from 'lucide-react'
-import { authConfigured, getAccessToken } from '@/lib/supabase'
+import { errorText, requestRaw } from '@/lib/api'
+import { authConfigured } from '@/lib/supabase'
 import { useAuth } from '@/shell/authContext'
 import './PageBase.css'
 import './AccountPage.css'
 
-const BASE = import.meta.env.VITE_API_BASE || '/api'
 const CONFIRM_WORD = 'DELETE'
 
-/** Fetch against the API with the Bearer token, the same way lib/api does. */
-async function authedFetch(method: string, path: string): Promise<Response> {
-  const headers: Record<string, string> = {}
-  const token = await getAccessToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-  const res = await fetch(`${BASE}${path}`, { method, headers, credentials: 'include' })
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText)
-    throw new Error(`[${res.status}] ${path}: ${text}`)
-  }
-  return res
-}
+// An export zips every mix of the user, which can take a while to start.
+const EXPORT_TIMEOUT_MS = 300_000
 
 /** Account page: signed in email (or "local"), Export, and gated Delete. */
 export default function AccountPage() {
@@ -42,7 +32,7 @@ export default function AccountPage() {
     setBusy('export')
     setError(null)
     try {
-      const res = await authedFetch('GET', '/account/export')
+      const res = await requestRaw('GET', '/account/export', undefined, EXPORT_TIMEOUT_MS)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -53,7 +43,7 @@ export default function AccountPage() {
       a.remove()
       URL.revokeObjectURL(url)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setBusy(null)
     }
@@ -64,10 +54,10 @@ export default function AccountPage() {
     setBusy('delete')
     setError(null)
     try {
-      await authedFetch('DELETE', '/account')
+      await requestRaw('DELETE', '/account')
       await signOut()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setBusy(null)
     }

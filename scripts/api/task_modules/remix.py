@@ -52,11 +52,11 @@ class MixEngine(NamedTuple):
 def _resolve_engine() -> MixEngine:
     """Pick the transition engine per config `dj.mixing_engine`.
 
-    "classic" (default) — the vendored AI_REMIXMATE_BEST_MIXING_ALGO path
-    (scripts/core/classic_engine/), mastered at −8 LUFS like the reference
-    renders that path was judged on. "current" — the live engine
+    "current" (what config.yaml sets) — the live engine
     (scripts/core/dj_engine.py) with its config-driven loudness target
-    (audio.target_lufs, default −14). Resolved per job so a config change
+    (audio.target_lufs, default −14). "classic" — the vendored
+    AI_REMIXMATE_BEST_MIXING_ALGO path (scripts/core/classic_engine/), mastered
+    at −8 LUFS; also what a missing or unknown value falls back to. Resolved per job so a config change
     takes effect on API restart without touching code.
     """
     try:
@@ -282,13 +282,46 @@ def _max_song_seconds() -> float:
     return float(cfg.remix.max_song_seconds)
 
 
+def _has_stems(name: str) -> bool:
+    """True when the library holds at least one split instrument of the song."""
+    folder = song_dir(name)
+    return any((folder / f"{s}.{ext}").exists()
+               for s in ("vocals", "drums", "bass", "other") for ext in ("wav", "flac"))
+
+
+def _stem_gate_threshold() -> float:
+    """How well a pair must fit for the stem blend (config `dj.transition_confidence_threshold`)."""
+    from scripts.core.config import cfg
+
+    return float(getattr(getattr(cfg, "dj", None), "transition_confidence_threshold", 0.30))
+
+
+def _analyze_song(eng: MixEngine, name: str, audio: np.ndarray, sr: int):
+    """The song's structure. A song without beats fails with its name in the message."""
+    try:
+        return eng.analyze(audio, sr)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+
+
+def _check_length(songs: list, structures: list, plans: list) -> None:
+    """Refuse a song with fewer bars than the overlaps it takes part in (a middle
+    song of a chain has two): the missing part would be silence, or play twice."""
+    for i, name in enumerate(songs):
+        need = sum(plan.transition_bars for plan in plans[max(0, i - 1): i + 1])
+        bars = getattr(structures[i], "total_bars", need)   # a structure that counts no bars passes
+        if bars < need:
+            raise ValueError(f"{name} is too short: it has {bars} bar{'' if bars == 1 else 's'} "
+                             f"and the overlap needs {need}")
+
+
 _TRUNCATION_FADE_S = 3.0
 
 
 def _fade_out_tail(audio: np.ndarray, sr: int, seconds: float = _TRUNCATION_FADE_S) -> np.ndarray:
     """Fade the last `seconds` of `audio` to silence (squared linear ramp, ends at 0).
 
-    Applied when song B was cut at the load cap, so the mix ends in a fade
+    Applied when the last song was cut at the load cap, so the mix ends in a fade
     instead of a hard cut."""
     n = min(len(audio), int(seconds * sr))
     if n <= 0:
@@ -303,8 +336,7 @@ def task_dj_remix(
     job_id: str,
     song_a: str,
     song_b: str,
-    transition_bars: int,
-    preset: str,
+    transition_bars: Optional[int] = None,
     bridge_beat_mode: str = "none",
     bridge_beat_genre: str = "auto",
     bridge_beat_intensity: float = 0.38,
@@ -312,7 +344,7 @@ def task_dj_remix(
     transition_effect: str = "auto",
 ) -> Dict[str, Any]:
     log_audit("dj_remix_start", resource=f"{song_a} → {song_b}", job_id=job_id,
-              metadata={"transition_bars": transition_bars, "preset": preset, "effect": transition_effect})
+              metadata={"transition_bars": transition_bars, "effect": transition_effect})
     update_job(job_id, progress=0.05, message="Loading audio…")
 
     eng = _resolve_engine()
@@ -327,14 +359,26 @@ def task_dj_remix(
     # so the mix, which ends on B, gets a fade out instead of a hard cut.
     b_truncated = len(audio_b) >= int(max_s * sr) - sr // 100
 
+    if is_cancelled(job_id):   # stop between steps; the job stays CANCELLED
+        return {"cancelled": True}
     update_job(job_id, progress=0.25, message="Analysing structure…")
 
-    struct_a = eng.analyze(audio_a, sr)
-    struct_b = eng.analyze(audio_b, sr)
+    struct_a = _analyze_song(eng, song_a, audio_a, sr)
+    if is_cancelled(job_id):
+        return {"cancelled": True}
+    struct_b = _analyze_song(eng, song_b, audio_b, sr)
 
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.45, message="Planning transition…")
 
-    plan = eng.plan_transition(struct_a, struct_b, transition_bars=transition_bars)
+    # ── Detect stems for intelligent per-stem mixing ──────────────────────────
+    has_stems_a, has_stems_b = _has_stems(song_a), _has_stems(song_b)
+    # The stem blend moves B into a key that fits A; the plain crossfade does not
+    # (the classic engine's planner does not ask)
+    key_shift = {"can_shift_key": has_stems_a and has_stems_b} if eng.name == "current" else {}
+    plan = eng.plan_transition(struct_a, struct_b, transition_bars=transition_bars, **key_shift)
+    _check_length([song_a, song_b], [struct_a, struct_b], [plan])
 
     # Learned spectrogram matching — may move B's entry cue to the phrase
     # whose spectrum best fits A's outro (dj.spectral_matching; band weights
@@ -351,7 +395,7 @@ def task_dj_remix(
         try:
             from scripts.core.beat_synth import render_beat
             # Render enough bars to fill (and loop across) the transition window
-            beat_bars = max(4, transition_bars)
+            beat_bars = max(4, plan.transition_bars)
             bridge_audio = render_beat(
                 bpm=plan.bpm_a,
                 genre=bridge_beat_genre,
@@ -377,21 +421,7 @@ def task_dj_remix(
             bridge_audio = None
             bridge_label = f"file:failed({exc})"
 
-    # ── Detect stems for intelligent per-stem mixing ──────────────────────────
-    stems_dir_a = song_dir(song_a)
-    stems_dir_b = song_dir(song_b)
-    has_stems_a = any(
-        (stems_dir_a / f"{s}.wav").exists() or (stems_dir_a / f"{s}.flac").exists()
-        for s in ("vocals", "drums", "bass", "other")
-    )
-    has_stems_b = any(
-        (stems_dir_b / f"{s}.wav").exists() or (stems_dir_b / f"{s}.flac").exists()
-        for s in ("vocals", "drums", "bass", "other")
-    )
-    from scripts.core.config import cfg as _cfg
-    _confidence_threshold = float(
-        getattr(getattr(_cfg, "dj", None), "transition_confidence_threshold", 0.30)
-    )
+    _confidence_threshold = _stem_gate_threshold()
     use_stem_blend, transition_confidence = _should_use_stem_blend(
         has_stems_a, has_stems_b,
         plan.harmonic_score,
@@ -411,18 +441,22 @@ def task_dj_remix(
     else:
         update_job(job_id, progress=0.55, message="Rendering DJ mix…")
 
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     engine = eng.DJEngine(sr=sr)
 
     if use_stem_blend:
         mix = engine.render_stem_blend(
             audio_a, audio_b, plan,
-            stems_dir_a=stems_dir_a,
-            stems_dir_b=stems_dir_b,
+            stems_dir_a=song_dir(song_a),
+            stems_dir_b=song_dir(song_b),
             full_output=True,
             bridge_beat=bridge_audio,
             bridge_gain=bridge_beat_intensity,
             transition_effect=transition_effect,
         )
+        # False when no stem file loaded and the engine fell back to render()
+        use_stem_blend = bool(getattr(engine, "used_stems", True))
     else:
         mix = engine.render(
             audio_a, audio_b, plan,
@@ -436,19 +470,25 @@ def task_dj_remix(
     # window easing the mix's spectrum from A's outro to B's profile
     # (dj.spectral_sync; bass band stays the engine's authority). Runs on the
     # rendered output, so both engines get it without modification.
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.78, message="Syncing transition spectrum…")
     from scripts.core.spectral_sync import apply_spectral_sync
-    mix, sync_info = apply_spectral_sync(mix, sr, plan)
+    # The plain crossfade keeps B silent for the first half of the window
+    mix, sync_info = apply_spectral_sync(mix, sr, plan, b_enters=0.0 if use_stem_blend else 0.5)
 
     update_job(job_id, progress=0.80, message="Mastering output…")
 
     # Engine-matched mastering: classic → vendored chain at −8 LUFS (the
     # reference-render sound); current → live chain at audio.target_lufs
     # (default −14, the streaming normalization level — see _resolve_engine).
-    mix_mastered, quality_report = eng.master_mix(mix, sr=sr, target_lufs=eng.dj_target_lufs)
+    # The fade comes first, so the reported loudness is that of the saved file.
     if b_truncated:
-        mix_mastered = _fade_out_tail(mix_mastered, sr)
+        mix = _fade_out_tail(mix, sr)
+    mix_mastered, quality_report = eng.master_mix(mix, sr=sr, target_lufs=eng.dj_target_lufs)
 
+    if is_cancelled(job_id):   # last check before anything is written
+        return {"cancelled": True}
     update_job(job_id, progress=0.90, message="Saving output…")
 
     session_id = str(uuid.uuid4())[:8]
@@ -491,6 +531,14 @@ def task_dj_remix(
     except Exception:
         pass   # non-critical
 
+    pair_warnings: list = []
+    try:
+        from scripts.core.dj_analysis import mix_warnings
+        pair_warnings = mix_warnings((song_a, song_b), (struct_a, struct_b),
+                                     plan.harmonic_score, plan.tempo_shift_ratio)
+    except Exception as exc:   # non-critical: a warning never fails a finished render
+        log.warning("mix_warnings failed for %s → %s: %s", song_a, song_b, exc)
+
     log_audit("dj_remix_complete", resource=str(out_path), job_id=job_id,
               metadata={"song_a": song_a, "song_b": song_b, "stem_blend": use_stem_blend})
     _sweep_user_mixes()
@@ -508,8 +556,17 @@ def task_dj_remix(
         "bpm_b":             round(plan.bpm_b, 1),
         "transition_bars":   plan.transition_bars,
         "transition_sec":    round(plan.transition_seconds, 1),
+        # Where the transition sits in each original song (the deck waveforms mark it)
+        "exit_bar_a":        plan.exit_bar_a,
+        "entry_bar_b":       plan.entry_bar_b,
+        "exit_time_a":       round(plan.exit_time_a, 2),
+        "entry_time_b":      round(plan.entry_time_b, 2),
         "tempo_ratio":       round(plan.tempo_shift_ratio, 4),
+        # Semitones song B was moved by; only the current engine's stem blend does it
+        "pitch_shift":       int(plan.suggested_pitch_shift) if use_stem_blend and eng.name == "current" else 0,
         "harmonic_score":    round(plan.harmonic_score, 3) if plan.harmonic_score >= 0 else None,
+        # Why the pair may mix poorly, in plain words; [] when nothing stands out
+        "warnings":          pair_warnings,
         # Confidence-gate outcome (DJ_ENGINE_IMPROVEMENT_PLAN.md §2.1) — None
         # when the gate didn't evaluate (stems missing, or harmonic_score
         # unavailable); stem_blend below already reflects the actual path
@@ -549,8 +606,7 @@ def task_dj_remix(
 def task_dj_chain(
     job_id: str,
     songs: list,
-    transition_bars: int,
-    preset: str,
+    transition_bars: Optional[int] = None,
     bridge_beat_mode: str = "none",
     bridge_beat_genre: str = "auto",
     bridge_beat_intensity: float = 0.38,
@@ -561,7 +617,7 @@ def task_dj_chain(
     n = len(songs)
     log_audit("dj_chain_start", resource=" → ".join(songs), job_id=job_id,
               metadata={"n_songs": n, "transition_bars": transition_bars,
-                        "preset": preset, "effect": transition_effect})
+                        "effect": transition_effect})
     update_job(job_id, progress=0.02, message=f"Loading {n} songs…")
 
     eng = _resolve_engine()
@@ -579,6 +635,8 @@ def task_dj_chain(
         update_job(job_id, progress=prog, message=f"Loading {songs[idx][:30]}…")
         audio, _ = load_source_audio(name, sr=sr, mono=True, duration=max_s)
         audios.append(audio)
+    # The chain ends on the last song: cut at the cap, it fades out like B in task_dj_remix
+    last_truncated = len(audios[-1]) >= int(max_s * sr) - sr // 100
 
     # ── Analyse structure ────────────────────────────────────────────────
     structures = []
@@ -588,7 +646,7 @@ def task_dj_chain(
             return {"cancelled": True}
         prog = 0.20 + 0.25 * (idx / n)
         update_job(job_id, progress=prog, message=f"Analysing structure {idx+1}/{n}…")
-        structures.append(eng.analyze(audio, sr))
+        structures.append(_analyze_song(eng, songs[idx], audio, sr))
 
     # ── Plan transitions ─────────────────────────────────────────────────
     update_job(job_id, progress=0.45, message="Planning transitions…")
@@ -601,6 +659,7 @@ def task_dj_chain(
         # chains — one 👍 can't be attributed to a single transition).
         apply_spectral_matching(plan, audios[i], audios[i + 1], structures[i + 1], sr)
         plans.append(plan)
+    _check_length(songs, structures, plans)
 
     # ── Bridge beats (one per transition) ───────────────────────────────
     bridge_audios: list = []
@@ -610,9 +669,9 @@ def task_dj_chain(
             try:
                 from scripts.core.beat_synth import render_beat
                 bb = render_beat(
-                    bpm=plan.bpm_a,
+                    bpm=plans[0].bpm_a,   # every song runs at the first one's tempo
                     genre=bridge_beat_genre,
-                    bars=max(4, transition_bars),
+                    bars=max(4, plan.transition_bars),
                     sr=sr,
                     intensity=bridge_beat_intensity,
                     build_up=True,
@@ -627,6 +686,8 @@ def task_dj_chain(
         bridge_audios.append(bb)
 
     # ── Render ───────────────────────────────────────────────────────────
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.55, message="Rendering chain mix…")
     engine = eng.DJEngine(sr=sr)
     mix = engine.render_chain(
@@ -637,12 +698,18 @@ def task_dj_chain(
         transition_effect=transition_effect,
     )
 
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.85, message="Mastering chain mix…")
 
     # Chain mixes always master to −8 LUFS (club-set loudness) on both
     # engines — only the mastering implementation follows dj.mixing_engine.
+    if last_truncated:
+        mix = _fade_out_tail(mix, sr)
     mix_mastered, quality_report = eng.master_mix(mix, sr=sr, target_lufs=-8.0)
 
+    if is_cancelled(job_id):   # last check before anything is written
+        return {"cancelled": True}
     update_job(job_id, progress=0.92, message="Saving output…")
 
     session_id = str(uuid.uuid4())[:8]
@@ -712,15 +779,15 @@ def task_remix_preview(
     job_id: str,
     song_a: str,
     song_b: str,
-    transition_bars: int = 16,
+    transition_bars: Optional[int] = None,
     transition_effect: str = "auto",
 ) -> Dict[str, Any]:
     """
     Render only the transition window between two songs for fast audition.
 
-    Uses DJEngine.render(..., full_output=False) to produce just the crossfade
-    segment — typically 16–32 bars (30–60 seconds of audio).  Much faster than
-    a full mix render because neither song's full content is processed.
+    Loads, plans and picks the render path as task_dj_remix does, then renders
+    with full_output=False to get just the crossfade segment (typically 16 to 32
+    bars, 30 to 60 seconds of audio). Skips spectral sync and mastering.
 
     The preview file is saved to outputs/{session_id}/preview.wav and served
     via GET /outputs/{session_id}/preview.wav.
@@ -732,17 +799,25 @@ def task_remix_preview(
     eng = _resolve_engine()
 
     update_job(job_id, progress=0.15, message="Analysing tracks…")
-    # full.wav → full_enhanced.wav → stem sum; A sets the sample rate, B matches.
-    audio_a, sr = load_source_audio(song_a, sr=None, mono=True)
-    audio_b, _  = load_source_audio(song_b, sr=sr,  mono=True)
+    # The same rate and length cap as the full mix: both decide where song A leaves
+    sr = 44100
+    max_s = _max_song_seconds()
+    audio_a, _ = load_source_audio(song_a, sr=sr, mono=True, duration=max_s)
+    audio_b, _ = load_source_audio(song_b, sr=sr, mono=True, duration=max_s)
 
-    audio_a = audio_a.astype(np.float32)
-    audio_b = audio_b.astype(np.float32)
-
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.35, message="Planning transition…")
-    struct_a = eng.analyze(audio_a, sr)
-    struct_b = eng.analyze(audio_b, sr)
-    plan = eng.plan_transition(struct_a, struct_b, transition_bars=transition_bars)
+    struct_a = _analyze_song(eng, song_a, audio_a, sr)
+    if is_cancelled(job_id):
+        return {"cancelled": True}
+    struct_b = _analyze_song(eng, song_b, audio_b, sr)
+    if is_cancelled(job_id):
+        return {"cancelled": True}
+    has_stems_a, has_stems_b = _has_stems(song_a), _has_stems(song_b)
+    key_shift = {"can_shift_key": has_stems_a and has_stems_b} if eng.name == "current" else {}
+    plan = eng.plan_transition(struct_a, struct_b, transition_bars=transition_bars, **key_shift)
+    _check_length([song_a, song_b], [struct_a, struct_b], [plan])
 
     # Same learned cue matching as the full render, so what you audition is
     # what the full remix will do. (Dynamic spectral sync is full-render-only:
@@ -751,15 +826,24 @@ def task_remix_preview(
     from scripts.core.spectral_matching import apply_spectral_matching, record_render
     spectral_info = apply_spectral_matching(plan, audio_a, audio_b, struct_b, sr)
 
+    if is_cancelled(job_id):
+        return {"cancelled": True}
     update_job(job_id, progress=0.55, message="Rendering preview segment…")
     engine = eng.DJEngine(sr=sr)
-    preview_audio = engine.render(
-        audio_a,
-        audio_b,
-        plan,
-        full_output=False,       # ← transition window only
-        transition_effect=transition_effect,
-    )
+    use_stem_blend, _ = _should_use_stem_blend(
+        has_stems_a, has_stems_b, plan.harmonic_score,
+        spectral_info.get("score") if spectral_info else None, _stem_gate_threshold())
+    # full_output=False renders the transition window only
+    if use_stem_blend:
+        preview_audio = engine.render_stem_blend(
+            audio_a, audio_b, plan, stems_dir_a=song_dir(song_a), stems_dir_b=song_dir(song_b),
+            full_output=False, transition_effect=transition_effect)
+    else:
+        preview_audio = engine.render(audio_a, audio_b, plan, full_output=False,
+                                      transition_effect=transition_effect)
+
+    if is_cancelled(job_id):   # last check before anything is written
+        return {"cancelled": True}
 
     # Normalise to -1 dBFS
     peak = float(np.abs(preview_audio).max())
@@ -782,7 +866,7 @@ def task_remix_preview(
 
     duration_sec = round(len(preview_audio) / sr, 1)
     log_audit("remix_preview_complete", resource=str(out_path), job_id=job_id,
-              metadata={"duration_sec": duration_sec, "transition_bars": transition_bars})
+              metadata={"duration_sec": duration_sec, "transition_bars": plan.transition_bars})
     _sweep_user_mixes()
 
     return {
@@ -793,6 +877,9 @@ def task_remix_preview(
         "song_a":         song_a,
         "song_b":         song_b,
         "transition_bars": plan.transition_bars,
+        "transition_sec": round(plan.transition_seconds, 1),
+        "exit_time_a":    round(plan.exit_time_a, 2),
+        "entry_time_b":   round(plan.entry_time_b, 2),
         "duration_sec":   duration_sec,
         "bpm_a":          round(struct_a.bpm, 1),
         "bpm_b":          round(struct_b.bpm, 1),

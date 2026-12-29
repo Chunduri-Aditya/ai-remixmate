@@ -15,7 +15,7 @@ _What AI RemixMate is and for whom, on the `hosted-app` branch. Committed. Sourc
 - What these users do today instead: TBD.
 
 ## Goals
-- Mixes that do not sound automated: beat grid lock, a stem aware equal power crossfade with a bass swap, masking aware EQ, and mastering to the loudness target `audio.target_lufs` in `config.yaml` (`README.md`). How each step works: `docs/DJ_THEORY.md`, with the drift listed under DOC-02.
+- Mixes that do not sound automated: beat grid lock, a stem aware equal power crossfade with a bass swap, masking aware EQ, and mastering to the loudness target `audio.target_lufs` in `config.yaml` (`README.md`). How each step works: `docs/DJ_THEORY.md`; lines there that start with "In this code" say where the engine differs from the theory.
 - A multi user hosted product: Creative Commons only catalog, per user tenancy, Supabase auth, Postgres, a small VPS behind Caddy, the UI on Cloudflare Pages, inside the hosting budget in `app/DEPLOYMENT_PLAN.md` "Context" (`SHOWCASE.md`, "Branches").
 - A phase counts as done only when its Verify block in `app/DEPLOYMENT_PLAN.md` is ticked against real output; `app/STATUS.md` is the ledger.
 - A measurable listening quality target for renders: TBD.
@@ -32,14 +32,14 @@ _What AI RemixMate is and for whom, on the `hosted-app` branch. Committed. Sourc
 ## Features
 Each line names the check that proves it today. Where a backlog id sits beside a check, the check is green while the defect stands.
 
-- Two song transition, `POST /dj-remix`, with preview `POST /dj-remix/preview`: `tests/test_render_e2e.py`, `tests/test_key_shift_rules.py`. Open defects: MX-02, MX-03, MX-17.
-- Chains, `POST /dj-chain`: the chain cases in `tests/test_render_e2e.py`, including `tests/test_render_e2e.py::test_chain_middle_song_is_not_skipped`. Open defects: MX-09, MX-24.
-- Compatibility and setlist planning, `POST /compatibility` and `/setlist/optimize`: `tests/test_compatibility_score.py`, `tests/test_setlist_planner.py`. Open defect: MX-04.
+- Two song transition, `POST /dj-remix`, with preview `POST /dj-remix/preview`: `tests/test_render_e2e.py`, `tests/test_key_shift_rules.py`. `tests/test_beat_alignment.py`.
+- Chains, `POST /dj-chain`: the chain cases in `tests/test_render_e2e.py`, including `tests/test_render_e2e.py::test_chain_middle_song_is_not_skipped`. Open defects: MX-09.
+- Compatibility and setlist planning, `POST /compatibility` and `/setlist/optimize`: `tests/test_compatibility_score.py`, `tests/test_setlist_planner.py`.
 - Mastering: `tests/test_mastering.py`.
 - Catalog ingest behind the licence gate, credits on every mix: `tests/test_license.py`, `tests/test_license_text.py`, `tests/test_ingest_guards.py`, `tests/test_mix_credits.py`.
 - Auth, tenancy and the operator gate: `tests/test_auth.py`, `tests/test_tenancy_jobs.py`, `tests/test_user_scope.py`, `tests/test_operator_gate.py`.
 - Feature flags for the UI, `GET /features`, and the generative gate: `tests/test_features_endpoint.py`, `tests/test_generative_gate.py`.
 - Per user mix retention: `tests/test_mix_retention.py`.
-- Legal pages, DMCA intake, account export and deletion, admin takedown: `tests/test_legal_phase8.py`, `tests/test_account_lifecycle.py`, `tests/test_admin_takedown.py`. Open defect: OPS-01.
+- Legal pages, DMCA intake, account export and deletion, admin takedown: `tests/test_legal_phase8.py`, `tests/test_account_lifecycle.py`, `tests/test_admin_takedown.py`, `tests/test_ops_fixes.py`.
 - Web UI pages (`DEVELOPING.md`, "Frontend pages"): the vitest suites in the `__tests__` folders under `frontend/src/`; no browser suite exists. `tests/e2e_test_suite.py` is a legacy audio pipeline suite CI ignores and `tests/smoke_e2e.sh` is a live API smoke; neither drives the UI. Open defects: the UI ids in `docs/agents/BACKLOG.md`.
 - Everything else the app does: `README.md`, "What it does".

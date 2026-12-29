@@ -85,9 +85,9 @@ class MusicVector:
     """
     # ─── Core identity ────────────────────────────────────────────────────────
     bpm:              float = 0.0
-    key_name:         str   = 'C'      # root note, e.g. 'A'
-    mode:             str   = 'major'  # 'major' or 'minor'
-    camelot:          str   = '8B'     # Camelot notation, e.g. '11A'
+    key_name:         str   = ''       # root note, e.g. 'A'; '' = unknown
+    mode:             str   = ''       # 'major' or 'minor'; '' = unknown
+    camelot:          str   = ''       # Camelot notation, e.g. '11A'; '' = unknown
     key_confidence:   float = 0.0      # 0–1
 
     # ─── Energy & dynamics ───────────────────────────────────────────────────
@@ -199,7 +199,7 @@ def detect_key(audio: np.ndarray, sr: int) -> Tuple[str, str, str, float]:
 
     except Exception as exc:
         log.debug('Key detection failed: %s', exc)
-        return 'C', 'major', '8B', 0.0
+        return '', '', '', 0.0
 
 
 # ── Energy curve ──────────────────────────────────────────────────────────────
@@ -544,7 +544,7 @@ def _camelot_move_analysis(
     """
     Analyse a Camelot Wheel transition and return (score, move_name, move_description).
 
-    Implements the seven canonical moves documented in DJ_THEORY.md §2, grounded in:
+    Implements the canonical moves documented in DJ_THEORY.md §2, grounded in:
       - Mixed In Key best-practice rules (Yakov Vorobyev, 2006)
       - Armin Van Buuren's documented +7 "energy boost" technique (Ultra 2017)
       - Psychoacoustics of critical-band beating for dissonance scoring
@@ -572,10 +572,10 @@ def _camelot_move_analysis(
         return (1.00, "same_key",
                 f"Same key ({camelot_a}) — identical notes, zero harmonic change")
 
-    # Parallel mode — same root note, major ↔ minor mood shift
+    # Relative key — the same seven notes, major ↔ minor mood shift
     if dist == 0:
         return (0.85, "parallel_mode",
-                f"Parallel mode ({camelot_a} → {camelot_b}) — same root, "
+                f"Relative key ({camelot_a} → {camelot_b}) — same notes, new home note, "
                 "emotional colour shift without harmonic clash")
 
     # +7 clockwise energy boost — Armin Van Buuren's signature move
@@ -586,6 +586,13 @@ def _camelot_move_analysis(
                 f"+7 energy boost ({camelot_a} → {camelot_b}) — 1-semitone upward "
                 "pitch shift, euphoric 'key change' effect. Use sparingly; "
                 "keep overlap short to avoid audible clash.")
+
+    # One step round the wheel AND across the rings (e.g. 8A → 9B): one scale
+    # note changes and the mode does too, so it is not the safe adjacent move
+    if dist == 1 and let_a != let_b:
+        return (0.75, "diagonal",
+                f"Diagonal move ({camelot_a} → {camelot_b}) — one note changes and "
+                "the mood flips between major and minor")
 
     # ±1 adjacent — safest key change (only one scale note differs)
     if dist == 1:
@@ -617,7 +624,7 @@ def camelot_harmonic_score(camelot_a: str, camelot_b: str) -> float:
     """
     Camelot wheel harmonic compatibility score (0–1).
 
-    Delegates to _camelot_move_analysis which implements the seven canonical
+    Delegates to _camelot_move_analysis which implements the canonical
     moves from DJ_THEORY.md §2. The key addition over the previous version
     is explicit detection of the +7 clockwise 'energy boost' move (Armin Van
     Buuren's signature) — previously mis-scored as distance=5 (0.20) when

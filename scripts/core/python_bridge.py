@@ -9,30 +9,31 @@ without any external DAW dependencies.
 from __future__ import annotations
 
 import json
+import math
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from scripts.core.config import cfg
-from scripts.core.dj_engine import (
-    DJEngine,
-)
-from scripts.core.dj_engine import (
-    _analyze_impl as _dj_analyze,
-)
-from scripts.core.dj_engine import (
-    plan_transition as _dj_plan,
-)
 from scripts.core.genre import GenrePreset, GenreResult, detect_genre, get_preset
 from scripts.core.library import get_library_manager
 from scripts.core.license import license_warning, load_license
 from scripts.core.metrics import AudioMetrics
 from scripts.core.musical_analysis import MusicalAnalyzer
-from scripts.core.paths import AUDIO_IN, ensure_directories, other_path, vocals_path
+from scripts.core.paths import AUDIO_IN, other_path, vocals_path
 from scripts.core.python_mixer import MixParameters, PythonMixer
 from scripts.core.real_optimizer import RealOptimizer
 from scripts.core.track_metadata import MetadataClient
+
+
+def _undefined_as_none(value: Any) -> Any:
+    """The same data with None for every NaN and infinity, which JSON does not have."""
+    if isinstance(value, dict):
+        return {key: _undefined_as_none(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_undefined_as_none(item) for item in value]
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 class PythonBridge:
@@ -48,7 +49,6 @@ class PythonBridge:
         self.optimizer        = RealOptimizer(self.sr)
         self.metrics          = AudioMetrics()
         self.metadata_client  = MetadataClient()
-        self.dj_engine        = DJEngine(self.sr)
 
     def create_remix(self, base_song: str, match_song: str,
                     output_dir: str, preset: str = "auto",
@@ -225,6 +225,9 @@ class PythonBridge:
                 "success": True
             }
 
+            # A metric can be undefined, for example the distance from a silent voice
+            report = _undefined_as_none(report)
+
             # Save report
             report_path = output_path / f"remix_report_{session_id}.json"
             with open(report_path, 'w') as f:
@@ -326,183 +329,6 @@ class PythonBridge:
             "meta_a": meta_a,
             "meta_b": meta_b,
         }
-
-    def dj_remix(
-        self,
-        base_song: str,
-        match_song: str,
-        output_dir: str,
-        transition_bars: int = 16,
-        preset: str = "auto",
-    ) -> Dict[str, Any]:
-        """
-        Create a full DJ-style transition mix.
-
-        Flow:
-          1. Metadata lookup (instant, API)   — BPM, key, genre
-          2. Compatibility check              — key distance, BPM ratio
-          3. Load audio + structure analysis  — phrase/section detection
-          4. Transition planning              — phrase-aligned mix point, EQ plan
-          5. Render                           — HP ramp, bass swap, crossfade
-          6. Post-process                     — apply genre preset, master
-
-        Parameters
-        ----------
-        base_song : str
-            Song providing the VOCALS (outgoing track).
-        match_song : str
-            Song providing the INSTRUMENTALS (incoming track).
-        output_dir : str
-            Where to write the output mix.
-        transition_bars : int
-            Length of the DJ transition overlap (8 / 16 / 32 bars).
-        preset : str
-            Genre preset or "auto" for auto-detection.
-        """
-        start_time = time.time()
-        ensure_directories()
-        output_path = Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
-
-        try:
-            # ── Step 1: Metadata lookup ────────────────────────────────
-            print("🔍 Fetching metadata…")
-            meta_a = self.metadata_client.lookup(base_song)
-            meta_b = self.metadata_client.lookup(match_song)
-            compat = self.metadata_client.compatibility_score(meta_a, meta_b)
-            print(f"   {base_song}: {meta_a.bpm:.1f} BPM, {meta_a.key_full}, "
-                  f"Camelot {meta_a.camelot or '?'}")
-            print(f"   {match_song}: {meta_b.bpm:.1f} BPM, {meta_b.key_full}, "
-                  f"Camelot {meta_b.camelot or '?'}")
-            print(f"   Compatibility: {compat['overall']:.0%} "
-                  f"(key={compat['key_score']:.0%}, "
-                  f"bpm={compat['bpm_score']:.0%})")
-
-            # ── Step 2: Load stems ─────────────────────────────────────
-            print("🎵 Loading audio stems…")
-            vocals_file = vocals_path(base_song)
-            inst_file   = other_path(match_song)
-
-            if not vocals_file.exists():
-                raise FileNotFoundError(
-                    f"Vocals not found for '{base_song}'. "
-                    f"Run download with --split first."
-                )
-            if not inst_file.exists():
-                raise FileNotFoundError(
-                    f"Instrumentals not found for '{match_song}'. "
-                    f"Run download with --split first."
-                )
-
-            vocals, _   = self.mixer.load_audio(str(vocals_file))
-            inst, _     = self.mixer.load_audio(str(inst_file))
-
-            # Enrich metadata with local analysis (fills any gaps)
-            meta_a = self.metadata_client.enrich_from_file(meta_a, vocals_file)
-            meta_b = self.metadata_client.enrich_from_file(meta_b, inst_file)
-
-            # ── Step 3: License warnings ───────────────────────────────
-            for song_name, wav_file in ((base_song, vocals_file), (match_song, inst_file)):
-                try:
-                    lic = load_license(wav_file.parent)
-                    if lic:
-                        warn = license_warning(lic, song_name)
-                        if warn:
-                            print(warn)
-                except Exception:
-                    pass
-
-            # ── Step 4: Structure analysis ─────────────────────────────
-            print("🏗️  Analysing musical structure…")
-            structure_a = _dj_analyze(vocals, self.sr)
-            structure_b = _dj_analyze(inst, self.sr)
-            print(f"   {base_song}: {structure_a.total_bars} bars, "
-                  f"sections: {' → '.join(s.type for s in structure_a.sections)}")
-            print(f"   {match_song}: {structure_b.total_bars} bars, "
-                  f"sections: {' → '.join(s.type for s in structure_b.sections)}")
-
-            # ── Step 5: Transition planning ────────────────────────────
-            print("🎛️  Planning DJ transition…")
-            plan = _dj_plan(structure_a, structure_b,
-                            transition_bars=transition_bars)
-            print(f"   Exit at bar {plan.exit_bar_a} ({plan.exit_time_a:.1f}s)")
-            print(f"   {plan.transition_bars}-bar overlap, "
-                  f"bass swap at bar {plan.eq.bass_swap_bar}")
-
-            # ── Step 6: Genre preset ───────────────────────────────────
-            genre_result: Optional[GenreResult] = None
-            if preset == "auto":
-                genre_result = detect_genre(vocals, self.sr)
-                genre_preset = genre_result.preset
-                print(f"🎸 Genre: {genre_preset.display_name} "
-                      f"({genre_result.confidence:.0%})")
-            else:
-                genre_preset = get_preset(preset)
-                print(f"🎸 Preset: {genre_preset.display_name}")
-
-            # ── Step 7: Render DJ transition ───────────────────────────
-            print("🎚️  Rendering transition…")
-            mixed = self.dj_engine.render(vocals, inst, plan)
-
-            # ── Step 8: Master with genre preset ──────────────────────
-            mix_params  = self._genre_to_mix_params(genre_preset)
-            mix_result  = self.mixer.mix_audio(mixed, mixed, mix_params)
-            final_audio = mix_result.mixed_audio if mix_result.success else mixed
-
-            # ── Step 9: Write output ───────────────────────────────────
-            session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-            out_name   = (f"dj_{session_id}_"
-                          f"{base_song[:20].replace(' ', '_')}_into_"
-                          f"{match_song[:20].replace(' ', '_')}.wav")
-            out_file   = output_path / out_name
-
-            import soundfile as sf
-            sf.write(str(out_file), final_audio, self.sr, subtype="PCM_24")
-            print(f"✅ DJ mix saved: {out_file.name}")
-
-            # ── Library housekeeping ───────────────────────────────────
-            try:
-                mgr = get_library_manager()
-                mgr.touch(base_song)
-                mgr.touch(match_song)
-            except Exception:
-                pass
-
-            return {
-                "session_id": session_id,
-                "type": "dj_remix",
-                "base_song": base_song,
-                "match_song": match_song,
-                "processing_time": time.time() - start_time,
-                "metadata": {
-                    "song_a": {"bpm": meta_a.bpm, "key": meta_a.key_full,
-                               "camelot": meta_a.camelot},
-                    "song_b": {"bpm": meta_b.bpm, "key": meta_b.key_full,
-                               "camelot": meta_b.camelot},
-                },
-                "compatibility": compat,
-                "transition": {
-                    "exit_bar": plan.exit_bar_a,
-                    "exit_time": plan.exit_time_a,
-                    "transition_bars": plan.transition_bars,
-                    "bass_swap_bar": plan.eq.bass_swap_bar,
-                },
-                "genre": {
-                    "genre": genre_preset.genre,
-                    "display_name": genre_preset.display_name,
-                    "auto_detected": preset == "auto",
-                    "confidence": genre_result.confidence if genre_result else 1.0,
-                },
-                "files": {"mix_output": str(out_file)},
-                "success": True,
-            }
-
-        except Exception as exc:
-            return {
-                "success": False,
-                "error": str(exc),
-                "processing_time": time.time() - start_time,
-            }
 
     def batch_remix(self, remix_pairs: list, output_dir: str,
                    preset: str = "radio", optimize: bool = False) -> Dict[str, Any]:

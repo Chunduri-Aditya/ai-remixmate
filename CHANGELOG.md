@@ -4,6 +4,19 @@ All notable changes to this project, newest first.
 
 ---
 
+## [Unreleased] Backlog pass
+
+- **Demo**: `./scripts/demo.sh` mixes two made up songs and checks the result; `--split` runs your own songs through Demucs first. Page: `docs/showcase/index.html`.
+- **Mixing**: clashing keys shorten the overlap, chains use the same transition as a two song mix, never play a stretch of a middle song twice and fade out a last song that was cut at the length limit, song B arrives at full level and brightness, and unknown options are refused. So is a song with no beats or with fewer bars than the overlap, by name. An echo, filter or reverb you choose is now also heard when both songs are split into instruments; `auto` still adds no effect there. The short preview now hands over at the same place as the full mix and uses the split instruments when the full mix does; that takes longer than before.
+- **Warnings**: the result of a two song mix says in plain words when the keys clash, when song B has to change its speed by more than 8 percent, and when the tempo of a song is not steady. The demo prints them under "Worth knowing", and Mix Deck lists them under the finished mix. They change nothing in the sound, and their limits were set on made up audio only.
+- **Your own songs**: `remixmate add FILE` puts one local file in the library (`./start.sh scan FOLDER` imports a folder), and `remixmate recommend` reads that library.
+- **Bridge command**: `remixmate bridge` saves its mix at full level (at 24 bits, the default, the file was 48 dB too quiet), and its report is valid JSON: a number that cannot be measured is null there and "not available" on screen.
+- **Safety**: `POST /library/storage/prune` and `/evict` preview by default (`dry_run=false` deletes), importing `scripts/api/jobs.py` no longer fails running jobs, and the local API refuses requests from other sites.
+- **Stems**: a split writes all four stems or fails, at the level Demucs gives them. Songs split earlier keep their old levels until they are split again.
+- **UI**: the open UI items of the backlog. What is still open: `docs/agents/BACKLOG.md`.
+
+---
+
 ## [Unreleased] Hosted app branch (`hosted-app`)
 
 At `2cc961d` the `hosted-app` branch carries 56 commits beyond `main` (`git rev-list --count main..2cc961d`): 29 that build the hosted product in phases (`git rev-list --count 304da7e^..fb1a5f9`) and 27 from the hardening batches that followed (`git rev-list --count fb1a5f9..2cc961d`). Each line below is `git log --oneline main..2cc961d` output, grouped by area and listed oldest first within each group.

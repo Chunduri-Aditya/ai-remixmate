@@ -35,5 +35,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
+# Inside a container the server must accept connections from outside it; which
+# address the port is published on is the choice of docker run or compose.
+ENV REMIXMATE_API_HOST=0.0.0.0
+
 # Default: start API server
 CMD ["python", "-m", "scripts.api.main"]

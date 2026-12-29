@@ -598,6 +598,13 @@
 .md-fb-btn:disabled { opacity: 0.45; cursor: default; }
 .md-fb-btn--active { opacity: 1 !important; border-color: var(--color-green-500); }
 
+.md-result-card__warnings {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--color-amber-500);
+  font-size: var(--text-xs);
+}
+
 .md-result-card__stats {
   display: grid;
   grid-template-columns: 1fr 1fr;

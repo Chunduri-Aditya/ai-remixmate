@@ -43,7 +43,38 @@ export class ApiError extends Error {
   ) {
     super(`[${status}] ${path}: ${message}`)
     this.name = 'ApiError'
+    this.body = message
   }
+
+  readonly body: string
+}
+
+const STATUS_TEXT: Record<number, string> = {
+  0: 'The server took too long to answer. Try again.',
+  403: 'Your account may not do that.',
+  404: 'Not found.',
+  429: 'Too many jobs at once. Wait for one to finish.',
+}
+
+/** The sentence to show a person. The API's own `detail` text when it sent
+ *  one, else a plain line for the status; never the raw JSON or proxy HTML. */
+export function errorText(error: unknown, fallback = 'Request failed'): string {
+  if (!(error instanceof ApiError)) {
+    return error instanceof Error && error.message ? error.message : fallback
+  }
+  try {
+    const detail = (JSON.parse(error.body) as { detail?: unknown }).detail
+    if (typeof detail === 'string' && detail) return detail
+    // A 422 lists one entry per bad field.
+    if (Array.isArray(detail)) {
+      const lines = detail
+        .map((d: { loc?: unknown[]; msg?: string }) => `${d.loc?.slice(-1)[0] ?? 'value'}: ${d.msg ?? 'invalid'}`)
+      if (lines.length > 0) return lines.join('; ')
+    }
+  } catch { /* not JSON */ }
+  if (error.status === 0 && !error.body.startsWith('request timed out')) return error.body
+  return STATUS_TEXT[error.status]
+    ?? (error.status >= 500 ? `The server had a problem (${error.status}).` : `${fallback} (${error.status}).`)
 }
 
 // Called on any 401 from a gated route — the session lapsed server-side.
@@ -54,13 +85,14 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   onUnauthorized = fn
 }
 
-// Generic fetcher — throws ApiError on non-2xx or timeout
-async function request<T>(
+// Generic fetcher — throws ApiError on non-2xx or timeout. Exported for the one
+// caller that wants the Response itself (the account export is a zip).
+export async function requestRaw(
   method: string,
   path: string,
   body?: unknown,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
-): Promise<T> {
+): Promise<Response> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -82,7 +114,7 @@ async function request<T>(
       throw new ApiError(res.status, path, text)
     }
 
-    return (await res.json()) as T
+    return res
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiError(0, path, `request timed out after ${timeoutMs}ms`)
@@ -93,15 +125,19 @@ async function request<T>(
   }
 }
 
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return (await requestRaw(method, path, body)).json() as Promise<T>
+}
+
 const get  = <T>(path: string) => request<T>('GET', path)
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
 const del  = <T>(path: string) => request<T>('DELETE', path)
 const patch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body)
 
 // --- Job normalization ---
-// The REST endpoints (/jobs, /download, …) return the raw Pydantic shape
-// (lowercase status, `job_type`, progress 0–1, epoch timestamps) while SSE
-// frames use the frontend shape (uppercase status, `type`, progress 0–100).
+// REST (/jobs, a 202 from a job route) sends `job_type`, progress 0–1 and epoch
+// timestamps; SSE frames send `type`, progress 0–100 and ISO strings. Both send
+// an uppercase status with COMPLETED; the lowercase forms below are older rows.
 // Normalize everything to the canonical frontend Job here.
 
 type RawJob = Record<string, unknown>
@@ -154,10 +190,22 @@ export const featuresApi = {
 
 // --- Library ---
 
+interface LibraryPage { songs?: SongInfo[]; stats?: { total_songs: number } }
+
 export const libraryApi = {
-  // GET /library returns { stats, songs: [...] } — paginated, default 50/page
-  list:    ()           =>
-    get<{ songs: SongInfo[] }>('/library?per_page=5000').then((r) => r.songs ?? []),
+  // GET /library returns { stats, songs: [...] }, at most 5000 songs a page.
+  // sizes=false skips the walk over every audio file that only the storage
+  // panel needs (it has its own route).
+  list:    async ()     => {
+    const songs: SongInfo[] = []
+    for (let page = 1; ; page++) {
+      const r = await get<LibraryPage>(`/library?per_page=5000&page=${page}&sizes=false`)
+      songs.push(...(r.songs ?? []))
+      if (!r.songs?.length || songs.length >= (r.stats?.total_songs ?? 0)) return songs
+    }
+  },
+  count:   ()           =>
+    get<LibraryPage>('/library?per_page=1&sizes=false').then((r) => r.stats?.total_songs ?? 0),
   get:     (name: string) => get<SongInfo>(`/library/${encodeURIComponent(name)}`),
   delete:  (name: string) => del<void>(`/library/${encodeURIComponent(name)}`),
   // Segregates the library into fully-processed / stems-only / analysis-only /
@@ -179,9 +227,11 @@ export const libraryApi = {
 
 export const storageApi = {
   status: () => get<StorageStatus>('/library/storage'),
-  // Deletes full.wav for every song that already has all 4 stems. Safe —
-  // stems are preserved, only the redundant pre-split source is removed.
-  prune:  () => post<StoragePruneResult>('/library/storage/prune', {}),
+  // Deletes the full mix of every song that already has all 4 stems. The
+  // stems stay, the original file does not come back: dryRun lists what would
+  // go and deletes nothing.
+  prune:  (dryRun = true) =>
+    post<StoragePruneResult>(`/library/storage/prune?dry_run=${dryRun}`, {}),
   // dry_run defaults true server-side; pass false explicitly to actually delete.
   evict:  (targetGb?: number, dryRun = true) =>
     post<StorageEvictResult>(
@@ -323,7 +373,8 @@ export const cratesApi = {
   list:    ()                           => get<{ crates: Crate[] }>('/crates').then((r) => r.crates ?? []),
   create:  (name: string)               => post<Crate>('/crates', { name }),
   delete:  (id: string)                 => del<void>(`/crates/${id}`),
-  songs:   (id: string)                 => get<string[]>(`/crates/${id}/songs`),
+  songs:   (id: string)                 =>
+    get<{ songs: string[] }>(`/crates/${id}/songs`).then((r) => r.songs ?? []),
   // Backend POST /crates/{id}/songs reads `song_name`, not `name` — sending
   // `name` made every add-to-crate from Library Atlas 400 with
   // "'song_name' is required". Same shape-mismatch class as favoritesApi.list.
@@ -334,10 +385,6 @@ export const cratesApi = {
   // src/__tests__/api-contract.test.ts pins its wire shape, so it stays.
   rename:  (id: string, name: string)   => patch<Crate>(`/crates/${id}`, { name }),
 }
-
-// --- Tags ---
-
-export const tagsApi = {}
 
 // --- Favorites ---
 
@@ -395,21 +442,7 @@ export const feedbackApi = {
 // --- AI / Generative ---
 
 /** GET /ai/models body (scripts/api/schemas.py ModelStatusResponse). */
-export interface AiModelStatus {
-  device: string
-  mps_allocated_gb: number
-  max_vram_gb: number
-  models: Array<{
-    name: string
-    loaded: boolean
-    vram_estimate_gb: number
-    description: string
-    last_used: number
-  }>
-}
-
 export const aiApi = {
-  models: () => get<AiModelStatus>('/ai/models'),
   // Backend StyleTransferRequest requires song_name + description (free-text
   // MusicGen style prompt) — NOT a second track name. See schemas.py.
   styleTransfer: (songName: string, description: string, opts?: Record<string, unknown>) =>

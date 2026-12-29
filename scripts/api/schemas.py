@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import PurePath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -44,6 +44,11 @@ class FeedbackEventType(str, Enum):
     RERENDER     = "rerender"
     THUMBS_UP    = "thumbs_up"
     THUMBS_DOWN  = "thumbs_down"
+
+
+# Choices a request may name. Anything else is a 422, so a typo cannot fall
+# through to a silent default inside a render.
+DemucsModel = Literal["htdemucs", "htdemucs_ft", "mdx_extra"]
 
 
 # ---------------------------------------------------------------------------
@@ -99,12 +104,13 @@ class StorageStatusResponse(BaseModel):
     songs_stems_only: int          # already pruned — stems only
     prune_on_download: bool
     keep_raw_after_separation: bool
-    auto_evict_on_download: bool   # whether downloads can silently evict OTHER songs
 
 
 class StoragePruneResponse(BaseModel):
+    """``dry_run`` true: nothing was deleted, the lists say what would be."""
     pruned: List[str] = []
     freed_mb: float = 0.0
+    dry_run: bool = True
 
 
 class StorageEvictResponse(BaseModel):
@@ -188,6 +194,10 @@ class JobResponse(BaseModel):
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     eta_sec: Optional[int] = Field(None, description="Estimated seconds remaining")
+    meta: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="What the job was asked to do (songs, request, preview flag); the event stream sends the same",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +252,7 @@ class PlaylistDownloadRequest(BaseModel):
 class StemSplitRequest(BaseModel):
     song: str = Field(..., description="Song name in library (must have full.wav)")
     enhance: bool = Field(True, description="Run audio enhancement chain before Demucs")
-    model: str = Field("htdemucs", description="Demucs model name (htdemucs | htdemucs_ft | mdx_extra)")
+    model: Optional[DemucsModel] = Field(None, description="Demucs model; null = `separation.model` in the config")
 
 
 class BatchStemSplitRequest(BaseModel):
@@ -251,24 +261,34 @@ class BatchStemSplitRequest(BaseModel):
         description="List of song names to split. Pass null/empty to split ALL library songs.",
     )
     enhance: bool = Field(True, description="Run audio enhancement before each split")
-    model: str = Field("htdemucs", description="Demucs model")
+    model: Optional[DemucsModel] = Field(None, description="Demucs model; null = `separation.model` in the config")
     skip_existing: bool = Field(True, description="Skip songs that already have vocals.wav")
+
+
+# key_detection._VALID_PROFILES
+KeyProfile = Literal["ks", "edma", "edmm", "auto"]
+TransitionEffect = Literal["auto", "echo", "filter", "reverb", "none", "stepped"]
+BridgeBeatMode = Literal["none", "auto", "file"]
+# The keys of scripts/core/beat_synth.py::_PATTERNS
+BridgeBeatGenre = Literal[
+    "auto", "techno", "house", "hiphop", "trap", "dnb", "ambient", "rnb", "pop", "rock", "jazz",
+]
+_BARS_HELP = "8 | 16 | 32; null = chosen from the tempo gap and `dj.default_transition_bars`"
 
 
 class DJRemixRequest(BaseModel):
     song_a: str = Field(..., description="Name of first song (must exist in library)")
     song_b: str = Field(..., description="Name of second song (must exist in library)")
-    transition_bars: int = Field(16, ge=8, le=64, description="8 | 16 | 32")
-    preset: str = Field("auto", description="Genre preset or 'auto'")
+    transition_bars: Optional[int] = Field(None, ge=8, le=64, description=_BARS_HELP)
 
     # Bridge beat options
-    bridge_beat_mode: str = Field(
+    bridge_beat_mode: BridgeBeatMode = Field(
         "none",
         description="'none' | 'auto' (Python synthesis) | 'file' (user-supplied WAV)",
     )
-    bridge_beat_genre: str = Field(
+    bridge_beat_genre: BridgeBeatGenre = Field(
         "auto",
-        description="Genre preset for auto beat synthesis (techno/house/hiphop/trap/dnb/ambient)",
+        description="Genre preset for auto beat synthesis",
     )
     bridge_beat_intensity: float = Field(
         0.38,
@@ -280,12 +300,12 @@ class DJRemixRequest(BaseModel):
         description="Beat file name relative to the user outputs dir, .wav or .flac "
         "(as returned by /beat/upload; used when mode='file')",
     )
-    transition_effect: str = Field(
+    transition_effect: TransitionEffect = Field(
         "auto",
         description="Effect on the outgoing track: 'auto' | 'echo' | 'filter' | 'reverb' | 'none' | "
         "'stepped'. 'stepped' quantizes the stem crossfade to one equal-power "
-        "step per beat instead of a smooth sweep; it keeps the 'auto' exit "
-        "effect, and applies only when both songs have stems.",
+        "step per beat instead of a smooth sweep; it applies only when "
+        "both songs have stems, where it and 'auto' add no exit effect.",
     )
 
 
@@ -311,22 +331,21 @@ class DJChainRequest(BaseModel):
         max_length=8,
         description="Ordered list of 2–8 song names (must exist in library)",
     )
-    transition_bars: int = Field(16, ge=8, le=64, description="8 | 16 | 32 bars per transition")
-    preset: str = Field("auto", description="Genre preset or 'auto'")
+    transition_bars: Optional[int] = Field(None, ge=8, le=64, description=_BARS_HELP)
 
     # Bridge beat options (applied to every transition in the chain)
-    bridge_beat_mode: str = Field("none", description="'none' | 'auto' | 'file'")
-    bridge_beat_genre: str = Field("auto", description="Genre preset for auto beat synthesis")
+    bridge_beat_mode: BridgeBeatMode = Field("none", description="'none' | 'auto' | 'file'")
+    bridge_beat_genre: BridgeBeatGenre = Field("auto", description="Genre preset for auto beat synthesis")
     bridge_beat_intensity: float = Field(0.38, ge=0.0, le=1.0)
     bridge_beat_path: Optional[str] = Field(
         None, description="Beat file name relative to the user outputs dir, .wav or .flac (mode='file')"
     )
-    transition_effect: str = Field(
+    transition_effect: TransitionEffect = Field(
         "auto",
         description="Effect on the outgoing track: 'auto' | 'echo' | 'filter' | 'reverb' | 'none' | "
         "'stepped'. 'stepped' quantizes the stem crossfade to one equal-power "
-        "step per beat instead of a smooth sweep; it keeps the 'auto' exit "
-        "effect, and applies only when both songs have stems.",
+        "step per beat instead of a smooth sweep; it applies only when "
+        "both songs have stems, where it and 'auto' add no exit effect.",
     )
 
 
@@ -334,13 +353,13 @@ class DJPreviewRequest(BaseModel):
     """Lightweight request to render a transition-only preview (no full mix)."""
     song_a: str = Field(..., description="Name of first song (must exist in library)")
     song_b: str = Field(..., description="Name of second song (must exist in library)")
-    transition_bars: int = Field(16, ge=8, le=64, description="8 | 16 | 32 bars for the preview window")
-    transition_effect: str = Field(
+    transition_bars: Optional[int] = Field(None, ge=8, le=64, description=_BARS_HELP)
+    transition_effect: TransitionEffect = Field(
         "auto",
         description="Effect on the outgoing track: 'auto' | 'echo' | 'filter' | 'reverb' | 'none' | "
         "'stepped'. 'stepped' quantizes the stem crossfade to one equal-power "
-        "step per beat instead of a smooth sweep; it keeps the 'auto' exit "
-        "effect, and applies only when both songs have stems.",
+        "step per beat instead of a smooth sweep; it applies only when "
+        "both songs have stems, where it and 'auto' add no exit effect.",
     )
 
 
@@ -462,7 +481,7 @@ class FeedbackEventRequest(BaseModel):
     Fire-and-forget from the frontend's perspective: the audio player and DJ
     Widget log these on play/skip/complete/replay without blocking playback.
     `context` is optional — when omitted and `job_id` is given, the route
-    backfills it from that job's stored meta/result (transition_bars, preset,
+    backfills it from that job's stored request/result (transition_bars,
     effect, harmonic_score, transition_confidence) so callers that only have
     a job_id handy don't need to re-assemble those fields themselves.
     """
@@ -536,9 +555,9 @@ class TransitionScoreResponse(BaseModel):
 
 class LibraryStats(BaseModel):
     total_songs: int
-    total_size_gb: float
+    total_size_gb: Optional[float] = Field(None, description="null when asked with sizes=false")
     cap_gb: float
-    within_cap: bool
+    within_cap: Optional[bool] = Field(None, description="null when asked with sizes=false")
     songs_with_stems: int
 
 
@@ -604,7 +623,7 @@ class BatchCompressStemsRequest(BaseModel):
 
 class InitializeLibraryRequest(BaseModel):
     enhance:      bool = Field(True,        description="Enhance audio before stem split")
-    model:        str  = Field("htdemucs",  description="Demucs model to use")
+    model:        Optional[DemucsModel] = Field(None, description="Demucs model; null = `separation.model` in the config")
     delete_wav:   bool = Field(True,        description="Delete WAV stems after FLAC encode")
     run_compress: bool = Field(True,        description="Run FLAC compression after splitting")
     run_index:    bool = Field(True,        description="Rebuild RAG index after compression")
@@ -623,10 +642,20 @@ class DeleteBatchRequest(BaseModel):
 
 class InstrumentLabRequest(BaseModel):
     songs:            List[str] = Field(..., max_length=4, description="2 to 4 song names (must have stems)")
-    mode:             str  = Field("targeted", description="'all' for full permutation, 'targeted' for single-stem swaps")
-    swap_stems:       Optional[List[str]] = Field(None, description="Which stems to swap (targeted mode only)")
+    mode:             Literal["targeted", "all"] = Field("targeted", description="'all' for full permutation, 'targeted' for single-stem swaps")
+    swap_stems:       Optional[List[Literal["vocals", "drums", "bass", "other"]]] = Field(None, description="Which stems to swap (targeted mode only)")
     target_duration:  Optional[float] = Field(None, le=300, description="Trim each combo to N seconds, at most 300 (None = full length)")
     include_pure:     bool = Field(False, description="Include combos where all stems come from one song")
+
+    @model_validator(mode="after")
+    def _all_mode_fits_one_hour(self):
+        """'all' renders songs^4 files: 4 songs make 256."""
+        combos = len(self.songs) ** 4
+        if self.mode == "all" and combos * (self.target_duration or float("inf")) > 3600:
+            raise ValueError(
+                f"mode 'all' with {len(self.songs)} songs makes {combos} mixes; set "
+                f"target_duration to at most {3600 // max(combos, 1)} seconds")
+        return self
 
 
 # ---------------------------------------------------------------------------
