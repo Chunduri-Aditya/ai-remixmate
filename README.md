@@ -1,6 +1,6 @@
 # AI RemixMate
 
-A local DJ transition and set renderer: point it at a folder of your own music, pick two songs, and it renders a beat matched, key aware transition between them, or a continuous mix of up to eight.
+A local DJ transition and set renderer: point it at a folder of your own music, pick two songs, and it renders a tempo matched, key aware transition between them, or a continuous mix of up to eight. **It does not always hit the beat.** With its own two test songs and nine different silences before the second one, four of the mixes came out about half a beat off. It gave a warning for those four; it does not correct them ([table](docs/showcase/evidence/19-silences.txt)). Only computer made songs have been measured. The whole count, with what it does not show, is in [docs/STUDY.md](docs/STUDY.md).
 
 ![Python](https://img.shields.io/badge/python-3.12-blue) ![License](https://img.shields.io/badge/license-MIT-green) [![CI](https://github.com/Chunduri-Aditya/ai-remixmate/actions/workflows/ci.yml/badge.svg)](https://github.com/Chunduri-Aditya/ai-remixmate/actions/workflows/ci.yml)
 
@@ -69,6 +69,20 @@ The two songs are computed on the spot, 120 BPM in A minor and 126 BPM in B mino
 
 Loudness was -14.1 LUFS against the -14 target. The numbers come from one recorded run ([raw output](docs/showcase/evidence/17-demo.txt)). To hear both files, open [docs/showcase/index.html](docs/showcase/index.html) in a browser.
 
+**That run proves one case.** With the same two songs and another silence before the second one, the mix can land half a beat off, as bad as the plain fade at its worst. Of nine silences from 0 to 1.75 seconds, four came out like that (230 to 237 milliseconds off, typically) and five were on the beat. The program does not correct it, but it says so: the four carried a warning and the five did not ([table](docs/showcase/evidence/19-silences.txt), [one of the four](docs/showcase/evidence/20-demo-silence.txt)). One of the four, and the whole table (a few minutes):
+
+```bash
+./scripts/demo.sh --silence 0.48                                # its own check fails, and it warns
+.venv/bin/python -m scripts.benchmarks.beat_slip silences
+```
+
+**What the warnings are worth.** Forty more songs were made up, some of them to provoke a false warning, and mixed in pairs on paper. Of 136 pairs about half a beat apart, 135 were warned about. The price is false alarms: 68 of 457 pairs that were on the beat were warned about too. It also misses some: on [an earlier draw](docs/showcase/evidence/22-pairs-seed1.txt), 3 of 32 pairs about half a beat apart and 10 of 29 that were 0.1 to 0.25 beat apart got no warning. So no warning does not mean that the mix is on the beat. All 6 songs whose speed was heard wrong were named, and none of the other 34 ([record](docs/showcase/evidence/21-pairs.txt)). But the speed warning often comes for nothing when a song runs in triplets (three notes to a beat): of 40 such songs, drawn to provoke it and all heard at the right speed, 17 were named ([record](docs/showcase/evidence/24-speed-cost.txt)). These are counts on made up songs, not rates for real music, and the songs and the limits of the warnings come from the same author. To count again (about 10 minutes each):
+
+```bash
+.venv/bin/python -m scripts.benchmarks.beat_slip pairs --seed 2
+.venv/bin/python -m tests.speed_warning_cost --seed 5
+```
+
 With two songs of your own:
 
 ```bash
@@ -120,8 +134,8 @@ With `REMIXMATE_LICENSE_ENFORCE=1` the licence gate rejects tracks that are not 
 
 ## What it does
 
-1. **A transition between two songs.** Pick Song A and Song B in the UI. The app renders the end of A into the start of B as a background job and plays the result (`POST /dj-remix`). A preview of just the transition window is available (`POST /dj-remix/preview`). The result says in plain words when the pair may mix poorly: the keys clash, song B has to change its speed by more than 8 percent, or the tempo of a song is not steady ([example](docs/showcase/evidence/12-warnings.txt)).
-2. **A set of 2 to 8 songs.** In Set Builder, choose the songs and render one continuous mix with a transition at every join (`POST /dj-chain`). Sets blend the full mixes, also when stems exist. Set renders are mastered quieter than single transitions, see Limits.
+1. **A transition between two songs.** Pick Song A and Song B in the UI. The app renders the end of A into the start of B as a background job and plays the result (`POST /dj-remix`). A preview of just the transition window is available (`POST /dj-remix/preview`). The result says in plain words when the pair may mix poorly: the keys clash, song B has to change its speed by more than 8 percent, or the tempo of a song is not steady ([example](docs/showcase/evidence/12-warnings.txt)). It also says so when their beats may be up to half a beat apart where they meet, or when the speed of a song may be heard wrong.
+2. **A set of 2 to 8 songs.** In Set Builder, choose the songs and render one continuous mix with a transition at every join (`POST /dj-chain`). Sets blend the full mixes, also when stems exist. The result of a set carries the warnings about beats and speed, not those about keys and tempo. Set renders are mastered quieter than single transitions, see Limits.
 3. **Auto sequence.** In Set Builder, "Auto-sequence" orders the songs you chose by harmonic fit, tempo and energy cost (`scripts/core/setlist_planner.py`). It orders a set you picked. It does not build a mix from the whole library unattended.
 
 Around the renderer: library search and crates, recommendations, Camelot key change classification (`/setlist/camelot/modulation`), a thumbs up or down on a render that tunes the cue matching weights (`POST /dj-remix/feedback`), job progress over server sent events, and a floating DJ widget at `/widget`. Interactive API docs are at <http://127.0.0.1:8000/docs>.
@@ -237,7 +251,10 @@ Rendered mixes are not permanent: the retention sweep deletes old sessions after
 - No real time playback or DJ deck control. It renders files and plays the finished result.
 - The demo and the worked example use computed songs. There was no listening test with real songs, and the limits of the warnings were tuned on computed songs too.
 - It expects a steady beat. It warns about a song that speeds up or slows down, but does not correct it.
-- On the librosa backend it counts from the wrong beat when a song opens with a few notes before its first full bar.
+- On the librosa backend it takes the first beat it hears for the first beat of a bar, and it does not notice when that is wrong, for example when a song opens with a few notes before its first full bar. Of the made up pairs in [the record](docs/showcase/evidence/21-pairs.txt), bar 1 met bar 1 in 43 of 134 without such notes and in 87 of 461 with them; luck alone would give one in four. So two songs can be beat on beat and still not bar on bar, and nothing warns about it.
+- Fast music, of about 170 beats per minute, can be heard at two thirds of its speed, and then its beat fits nowhere; it names such a song, but does not correct it, and it also names songs in triplets that it heard right (17 of 40 made up ones).
+- A preview gives no warning about the beat or the speed, and the list of finished mixes (Mix Vault) does not show the warnings of a mix, so read them when the mix is done.
+- It does not listen for singing when it chooses where the second song comes in: how much is sung counts in the scores it gives a pair, but not in that choice, so nothing keeps a mix from cutting into a sung line.
 - It uses only the first three minutes of each song (`remix.max_song_seconds`).
 - Demucs is slow on CPU. Stems are optional for that reason.
 - Stems are loudness normalised per stem by design, so they do not sum back to `full.wav`.
@@ -248,7 +265,7 @@ Rendered mixes are not permanent: the retention sweep deletes old sessions after
 
 ## Known issues
 
-- The beat tracker can slip half a beat inside a song, for example where a melody joins an off beat bass. A cue in such a stretch puts song B half a beat off song A, and no warning says so (MX-69).
+- The beat tracker can slip half a beat inside a song, for example where a melody joins an off beat bass. A cue in such a stretch puts song B half a beat off song A. The program does not correct it; it warns when the beats of the two songs may be apart where they meet, and the warning misses some cases (MX-69).
 
 The full list, with severity and fix sketches, is in [docs/agents/BACKLOG.md](docs/agents/BACKLOG.md).
 

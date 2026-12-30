@@ -4,6 +4,18 @@ All notable changes to this project, newest first.
 
 ---
 
+## [Unreleased] Gaps pass
+
+- **Study**: [`docs/STUDY.md`](docs/STUDY.md) writes up how often a mix of made up songs is off the beat and off the bar, and what the warnings catch and cost.
+- **Beat warning**: a mix whose two beats may be up to half a beat apart where the songs meet now says so, in the demo, on the Mix Deck and, for a chain, in the Set Builder. The sound does not change and the beat tracker is as it was. The limits of the check were set on made up songs only.
+- **Speed warning**: a fast song that may have been heard at two thirds of its speed (174 beats per minute as 116) is named in the result of a two song mix and of a chain. Its speed is not corrected. The warning can come for nothing for songs in triplets: it named 17 of 40 made up ones that were heard right (`tests/speed_warning_cost.py`).
+- **Headlines**: the README, the demo page and `SHOWCASE.md` no longer promise a mix on the beat. The first two open with the result that speaks against it: four of nine mixes about half a beat off.
+- **Known limit, now with a number**: the first beat heard counts as the first beat of a bar. On made up songs bar 1 met bar 1 in 130 of 595 pairs, and nothing warns when it does not. Unchanged in the code.
+- **Known limit, now written down**: singing plays no part in where a song leaves or comes in. Unchanged in the code.
+- **Demo**: `./scripts/demo.sh --silence SECONDS` changes the silence before the second sample song, because one run proves one case. `scripts/benchmarks/beat_slip.py` counts, on made up songs, how often a mix falls off the beat and whether the program says so.
+
+---
+
 ## [Unreleased] Backlog pass
 
 - **Demo**: `./scripts/demo.sh` mixes two made up songs and checks the result; `--split` runs your own songs through Demucs first. Page: `docs/showcase/index.html`.

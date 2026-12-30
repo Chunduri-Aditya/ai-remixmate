@@ -181,6 +181,7 @@ export default function SetBuilder() {
 
   const upsertJob = useAppStore((s) => s.upsertJob)
   const chainJob  = useAppStore((s) => (chainJobId ? s.jobs[chainJobId] : null))
+  const warnings  = chainJob?.result?.warnings as string[] | undefined
 
   const { data: songs = [] } = useQuery<SongInfo[]>({
     queryKey: ['library-atlas'],
@@ -444,6 +445,11 @@ export default function SetBuilder() {
                   : chainJob.status.toLowerCase()}
               </span>
             </div>
+          )}
+          {!!warnings?.length && (
+            <ul className="sb-warnings" aria-label="Worth knowing">
+              {warnings.map((text) => <li key={text}>{text}</li>)}
+            </ul>
           )}
         </div>
       </div>

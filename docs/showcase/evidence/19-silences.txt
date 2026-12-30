@@ -1,0 +1,19 @@
+The demo's two songs with another silence before song B's first beat. 2026-12-30, branch build/gaps-2026-12-29.
+The first row is the silence of the demo itself. Each mix is rendered as whole songs, in memory, and measured against
+the true beat over the eight bars after the overlap, where song B plays alone. At this speed 250 ms is the worst there
+is, right between two beats. "warned" is what the program says about the mix without knowing the truth.
+Four of nine are about half a beat off. Computed songs, no recording: this says nothing about how often it happens on
+real music. The first line of the output, a warning of the locked down shell it ran in, is left out.
+
+$ .venv/bin/python -m scripts.benchmarks.beat_slip silences
+
+silence before song B   drums off song A's beat, typical / worst   warned
+  1.10 s                  10 ms /   20 ms                      no
+  0.00 s                 236 ms /  249 ms                      yes
+  0.25 s                  10 ms /   16 ms                      no
+  0.48 s                 237 ms /  243 ms                      yes
+  0.75 s                   4 ms /   12 ms                      no
+  1.00 s                 233 ms /  242 ms                      yes
+  1.25 s                   4 ms /   12 ms                      no
+  1.50 s                 230 ms /  234 ms                      yes
+  1.75 s                   9 ms /   15 ms                      no

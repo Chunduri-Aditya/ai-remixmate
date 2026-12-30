@@ -8,6 +8,7 @@ Reference material that sits beside the code. Start at the [repo root README](..
 |---|---|
 | [`DJ_THEORY.md`](DJ_THEORY.md) | The domain reference for the mixing engine: harmonic mixing and the Camelot wheel, compatibility scoring weights, beatmatching and phrase structure, transition techniques, EQ and the bass swap, and the ML background. |
 | [`showcase/index.html`](showcase/index.html) | The demo page for a general reader: what the project is, sound clips, a recorded run and the limits. Open it in a browser. |
+| [`STUDY.md`](STUDY.md) | How often a mix of made up songs lands off the beat, and whether the program notices. |
 | [`README.md`](README.md) | This index. |
 
 ## Archived docs

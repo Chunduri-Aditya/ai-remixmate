@@ -317,6 +317,24 @@ describe('Mix Deck', () => {
 })
 
 describe('limits the API has', () => {
+  it('a finished chain lists the pairs whose beats may fall apart, and nothing when there are none', async () => {
+    mount(<SetBuilder />)
+    await screen.findByText('Song 1')
+    for (const i of [1, 2, 3]) fireEvent.click(screen.getByTitle(`Add "Song ${i}" to set`))
+    fireEvent.click(screen.getByRole('button', { name: /Chain remix \(3 tracks\)/ }))
+    await waitFor(() => expect(useAppStore.getState().jobs['new-job']).toBeDefined())
+    const show = (warnings?: string[]) => act(() => useAppStore.getState().upsertJob(
+      job({ job_id: 'new-job', result: { stream_url: '/outputs/chain_x/mix.wav', warnings } })))
+    show(['The beats of Song 1 and Song 2 may be apart.', 'The beats of Song 2 and Song 3 may be apart.'])
+    const list = await screen.findByRole('list', { name: 'Worth knowing' })
+    expect([...list.children].map((li) => li.textContent)).toEqual(
+      ['The beats of Song 1 and Song 2 may be apart.', 'The beats of Song 2 and Song 3 may be apart.'])
+    for (const none of [[], undefined]) {
+      show(none)
+      expect(screen.queryByRole('list', { name: 'Worth knowing' })).not.toBeInTheDocument()
+    }
+  })
+
   it('UI-08: a set of nine cannot be sent as one chain and the page says why', async () => {
     const { container } = mount(<SetBuilder />)
     await screen.findByText('Song 9')

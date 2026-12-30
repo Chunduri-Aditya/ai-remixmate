@@ -1,0 +1,26 @@
+The count of 21-pairs.txt on another draw, seed 1. 2026-12-30, branch build/gaps-2026-12-29.
+
+This is not a clean count: it is one of the three draws on which the limits of the warnings were set (the limit for a
+speed heard wrong was moved after it). It is kept because it shows misses: 3 of 32 pairs about half a beat apart and 10
+of 29 pairs 0.1 to 0.25 beat apart got no warning. The false alarms are 87 of 470. Made up songs, counts and not rates.
+
+The first line of the output, a warning of the locked down shell it ran in, is left out.
+
+$ .venv/bin/python -m scripts.benchmarks.beat_slip pairs --seed 1
+
+40 songs drawn from seed 1                                         songs   warned
+  speed heard right, or at half or double                           37     0
+  speed heard wrong                                                  3     3
+    dnb, 174.0 beats per minute, heard as 118.2
+    dnb, 170.8 beats per minute, heard as 114.4
+    dnb, 174.5 beats per minute, heard as 117.2
+
+639 pairs with speeds at most 8 percent apart                    pairs   warned
+  on the beat (0.1 beat or less apart)                             470    87
+  between (0.1 to 0.25 beat apart)                                  29    19
+  about half a beat apart (more than 0.25)                          32    29
+  the speed of a song was heard wrong                              108   108
+
+Speeds heard right: is bar 1 of one song on bar 1 of the other?   pairs   yes
+  no pickup                                                        164    71
+  a pickup in one or both                                          367    65

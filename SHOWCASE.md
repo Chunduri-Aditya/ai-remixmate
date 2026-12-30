@@ -10,11 +10,11 @@ The rest of this file is the technical short version, written for the `hosted-ap
 
 ## What it is
 
-A DJ engine built in Python and React that takes two tracks and renders a beat locked, key aware transition from Demucs stems, mastered to an integrated loudness target of −14 LUFS (`audio.target_lufs` in `config.yaml`). Around the transition engine sit a setlist planner (Camelot harmonic scoring, BPM continuity, energy arc shaping, a Markov model over historical setlists, Exportify CSV import), a lyric phrase wordplay layer over the Genius API, and a FastAPI backend with an async job queue, SQLite or Postgres persistence, plain text logging behind a log injection filter, an `X-Request-ID` on every response, and a JSONL audit trail (`data/audit.jsonl`).
+A DJ engine built in Python and React that takes two tracks and renders a tempo matched, key aware transition from Demucs stems, mastered to an integrated loudness target of −14 LUFS (`audio.target_lufs` in `config.yaml`). Around the transition engine sit a setlist planner (Camelot harmonic scoring, BPM continuity, energy arc shaping, a Markov model over historical setlists, Exportify CSV import), a lyric phrase wordplay layer over the Genius API, and a FastAPI backend with an async job queue, SQLite or Postgres persistence, plain text logging behind a log injection filter, an `X-Request-ID` on every response, and a JSONL audit trail (`data/audit.jsonl`).
 
 The parts worth pointing at:
 
-- **Beat grid lock** with the time stretch ratio compensated into the entry index, the error the ear catches and a waveform view does not. Song B is stretched toward song A's tempo, covered by an end to end render test (`tests/test_render_e2e.py`).
+- **Bar start on bar start, as heard**, with the time stretch ratio compensated into the entry index, the error the ear catches and a waveform view does not. Song B is stretched toward song A's tempo, covered by an end to end render test (`tests/test_render_e2e.py`). The bars it hears are not always the true ones: [`docs/STUDY.md`](docs/STUDY.md) counts how often.
 - **Equal power crossfading** with fade curves per stem (drums, bass, vocals fade separately), not equal gain.
 - **MIR beyond `librosa.beat_track`**, all in production modules: a swappable beat tracker (`scripts/core/beat_tracker.py`, `analysis.beat_backend` set to `librosa`, `beat_this` or `auto`, where `auto` uses Beat This! from ISMIR 2024 when installed and falls back to librosa), Tonal Interval Vector harmonic scoring beside the Camelot wheel (`scripts/core/tiv_scoring.py`), and CLAP 512 dimension semantic crate search that falls back to the 35 dimension handcrafted index when `laion_clap` is not installed. `ai_remixmate_feature_lab/` is a frozen sandbox: production imports none of it, and only the plain language remix recipe concept was rebuilt from scratch in `scripts/core/remix_recipe.py`.
 
@@ -66,7 +66,7 @@ Old numbers, kept as a record: measured on 2026-09-30 on `hosted-app` at `bd1c44
 
 ## Done
 
-- Transition engine: beat grid lock, equal power stem crossfade, phase vocoder time stretch, optional numpy bridge beat synthesis, LUFS mastering
+- Transition engine: transitions that start on the bar starts it finds, equal power stem crossfade, phase vocoder time stretch, optional numpy bridge beat synthesis, LUFS mastering
 - Setlist planner: Camelot harmonic scoring, energy arc shaping, Markov ordering, Exportify CSV import
 - FastAPI backend, async job queue, SQLite or Postgres persistence, logging with a log injection filter, JSONL audit trail
 - React and TypeScript UI: Mission Control, Library Atlas, Mix Deck, Set Builder, Signal Search, Mix Vault, Operations, account and legal pages, plus a floating DJ widget; AI Lab appears only when the generative flag is on

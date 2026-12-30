@@ -14,6 +14,7 @@ _Ranked problems found while mapping the repo at `72e2368`, for the fix passes t
 | MX-09 | medium | confirmed | Chain task never passes stems_dirs, so chains never use the stem blend |
 | MX-11 | medium | confirmed | Classic plan puts the bass swap at the end of a clash shortened transition |
 | MX-69 | medium | confirmed | The beat tracker can slip half a beat inside a song |
+| MX-71 | medium | confirmed | The beat tracker can hear fast music at two thirds of its speed |
 | MX-21 | medium | unproven | Classic master_mix flags limited samples as clipping |
 | OPS-07 | medium | unproven | `docker-compose` and the systemd unit mount the catalog read only while routes write into it |
 | DOC-01 | medium | unproven | POST /analyze is not operator gated despite SECURITY.md |
@@ -53,6 +54,15 @@ _Ranked problems found while mapping the repo at `72e2368`, for the fix passes t
 - Symptom: In the demo's Sample A the bars from the 18th to the 38th sit about 230 ms (half a beat) early; the bars before and after are right to within about 25 ms. In Sample B it starts at the 20th bar and does not come back; the last seven bars are almost a whole beat early. It needs the off beat bass and the melody together (the melody enters at the 17th bar): with either one left out, no bar is off by more than 100 ms.
 - Impact: A cue in such a stretch puts song B half a beat off song A. The demo leaves song A and enters song B outside them, so its checks pass. Nothing warns: `scripts/core/dj_analysis.py::mix_warnings` leaves these jumps out, or it would call both steady songs unsteady.
 - Fix sketch: Keep the phase of the first bars unless the evidence for a change is strong (compare low band onsets on both phases), then check the bars of made up songs with an off beat bass under a melody against the truth. It changes the bars of real songs too, so listen to some before it lands. The optional `beat-this` package may not have the problem; it was not tried.
+- Update 2026-12-30: still open, but no longer silent. `scripts/core/dj_analysis.py::beat_warnings` warns when the beats may be apart at the two cues, for a two song mix and a chain, so "Nothing warns" above no longer holds. The bars themselves are as wrong as before.
+
+### MX-71 The beat tracker can hear fast music at two thirds of its speed
+
+- Severity: medium. Evidence: confirmed by running it on made up songs only.
+- Where: `scripts/core/beat_tracker.py::LibrosaBeatTracker`
+- Symptom: Made up drum and bass songs of 168 to 177 beats per minute are often heard as 112 to 118. Others of the same speed are heard right.
+- Impact: The mix stretches such a song to the wrong speed, so its beat fits the other song's nowhere. `scripts/core/dj_analysis.py::speed_warnings` says so for a two song mix and a chain, and corrects nothing.
+- Fix sketch: Where `speed_warnings` fires, track the beats again with a starting speed of 1.5 times the first answer. That check also fires for songs in triplets that were heard right (17 of 40 made up ones, `docs/showcase/evidence/24-speed-cost.txt`), so it cannot trigger a correction as it is.
 
 ### MX-21 Classic master_mix flags limited samples as clipping
 

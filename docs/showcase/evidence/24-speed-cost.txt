@@ -1,0 +1,38 @@
+What the speed warning costs: songs in triplets whose speed was heard right and that are named all the same.
+2026-12-30, branch build/gaps-2026-12-29.
+
+17 of 40 songs were named for nothing. In triplets the drums can repeat after 2 2/3 beats, which is what the warning
+looks for. All 40 were drawn to provoke it: every one runs in triplets, with a hi-hat from quiet to loud and four, two
+or no kick drums a bar. Seed 5 was drawn once; the warning was not changed after it. The songs are computed and come
+from the same author as the limit of the warning. This is a count, not a rate, and says nothing about real music.
+
+The first line of the output, a warning of the locked down shell it ran in, is left out.
+
+$ .venv/bin/python -m tests.speed_warning_cost --seed 5
+
+  named: 128.8 beats per minute, heard as 128.8, 4 kicks a bar, hi-hat 0.5, bass none
+  named: 99.8 beats per minute, heard as 99.8, 2 kicks a bar, hi-hat 1.03, bass off the beat
+  named: 95.8 beats per minute, heard as 95.8, 2 kicks a bar, hi-hat 1.02, bass on the beat
+  named: 102.4 beats per minute, heard as 102.4, no kick, hi-hat 1.06, bass none
+  named: 95.1 beats per minute, heard as 95.1, no kick, hi-hat 0.72, bass rolling
+  named: 102.8 beats per minute, heard as 102.8, 4 kicks a bar, hi-hat 0.87, bass none
+  named: 103.0 beats per minute, heard as 103.1, 4 kicks a bar, hi-hat 1.02, bass rolling
+  named: 120.2 beats per minute, heard as 120.2, 4 kicks a bar, hi-hat 1.19, bass none
+  named: 130.2 beats per minute, heard as 130.2, 2 kicks a bar, hi-hat 1.14, bass on the beat
+  named: 91.9 beats per minute, heard as 91.9, 2 kicks a bar, hi-hat 1.04, bass on the beat
+  named: 89.3 beats per minute, heard as 89.3, 2 kicks a bar, hi-hat 0.8, bass none
+  named: 123.3 beats per minute, heard as 123.3, no kick, hi-hat 0.91, bass none
+  named: 108.5 beats per minute, heard as 108.5, no kick, hi-hat 0.8, bass rolling
+  named: 108.6 beats per minute, heard as 108.7, no kick, hi-hat 0.81, bass rolling
+  named: 93.6 beats per minute, heard as 93.6, 2 kicks a bar, hi-hat 0.91, bass none
+  named: 106.2 beats per minute, heard as 106.3, no kick, hi-hat 0.56, bass on the beat
+  named: 97.7 beats per minute, heard as 97.7, 4 kicks a bar, hi-hat 0.71, bass on the beat
+
+40 songs in triplets drawn from seed 5           songs   named
+  speed heard right, 4 kicks a bar                         11     5
+  speed heard right, 2 kicks a bar                         13     6
+  speed heard right, no kick                               16     6
+  speed heard wrong, 4 kicks a bar                          0     0
+  speed heard wrong, 2 kicks a bar                          0     0
+  speed heard wrong, no kick                                0     0
+  all whose speed was heard right                           40    17

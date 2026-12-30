@@ -1,0 +1,33 @@
+The demo with 0.48 seconds of silence before the second sample song. The default is 1.1. 2026-12-30, branch
+build/gaps-2026-12-29. Exit code 1. The mix is half a beat off, the check of the demo fails, and the program, which does
+not know the truth, had warned. The first line, a warning of the locked down shell it ran in, is left out.
+
+$ ./scripts/demo.sh --silence 0.48 --out <a folder>
+
+Two sample songs, made for this demo
+  Sample A                      120.0 beats per minute, A minor
+  Sample B                      126.0 beats per minute, B minor
+
+What the engine heard
+  Sample A                      120.0 beats per minute, A minor (8A on the DJ key wheel)
+  Sample B                      126.0 beats per minute, B minor (10A on the DJ key wheel)
+
+The plan it made
+  Overlap      1:20 to 1:36 (8 bars, 16 s)
+  Bass handover at 1:28, so two basslines never play together
+  Tempo        song B plays at 95.2 percent of its speed
+  Key          song B is moved by -2 semitones
+
+Worth knowing
+  The beats of Sample A and Sample B may be up to half a beat apart where they meet. Listen to that part before you use the mix.
+
+Checks on the finished file            RemixMate       plain fade
+  Overlap starts, against a true bar   -10 ms
+  Tempo once song B plays alone        120.0 BPM       126.1 BPM
+  Key once song B plays alone          A minor         B minor
+  Drums off song A's beat, typical     215 ms          100 ms
+  Drums off song A's beat, worst       249 ms          249 ms
+  Loudness (target -14 LUFS)           -14.1 LUFS
+  CHECKS FAILED
+
+Mix: <the output folder>/mix.wav (2:09, made in 118 s)

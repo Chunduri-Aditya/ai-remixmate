@@ -41,6 +41,29 @@ def test_demo_mixes_the_sample_songs_and_passes_its_checks(tmp_path):
         assert (tmp_path / name).stat().st_size > 0
 
 
+@pytest.mark.dj_analysis
+def test_the_demo_warns_when_its_own_beat_check_fails(tmp_path):
+    """With 0.48 s of silence before song B the beat tracker was half a beat off (MX-69).
+    The mix may be right or wrong here; what must not happen is wrong and silent."""
+    run = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "demo.py"), "--silence", "0.48", "--out", str(tmp_path)],
+        capture_output=True, text=True, timeout=600, cwd=ROOT,
+    )
+    passed = "All checks passed" in run.stdout
+    assert passed or "CHECKS FAILED" in run.stdout, run.stdout + run.stderr
+    assert run.returncode == (0 if passed else 1)
+    assert ("half a beat apart" in run.stdout) != passed, run.stdout
+
+
+def test_the_silence_belongs_to_the_sample_songs(tmp_path, capsys, run_main):
+    song = _tone(tmp_path / "song.wav", 220)
+    for args, reason in ((["--silence", "1", song, song], "sample songs"), (["--silence", "-1"], "0 to 10")):
+        with pytest.raises(SystemExit) as stop:
+            run_main(*args)
+        assert stop.value.code == 2
+        assert reason in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # Your own songs
 # ---------------------------------------------------------------------------

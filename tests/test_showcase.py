@@ -53,6 +53,24 @@ def _measured(output: str) -> str:
     return re.sub(r"\nMix: .*", "", output).strip()
 
 
+def test_the_headlines_say_no_more_than_the_record():
+    """Four of nine mixes in evidence/19-silences.txt are half a beat off, so no headline
+    may promise the beat, and the two pages a reader sees first say so up front."""
+    rows = re.findall(r"^  \d\.\d\d s +(\d+) ms", (PAGE.parent / "evidence" / "19-silences.txt").read_text(), re.M)
+    assert len(rows) == 9 and sum(int(ms) > 200 for ms in rows) == 4
+    html = PAGE.read_text(encoding="utf-8")
+    title, lead = (re.search(rf"<{tag}.*?>(.*?)</", html, re.S).group(1) for tag in ("title", 'p class="lead"'))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    texts = {"README.md": readme, "SHOWCASE.md": (ROOT / "SHOWCASE.md").read_text(encoding="utf-8"), "the page": html}
+    assert "on the beat" not in title
+    promises = ("beat locked", "beat matched", "beat aligned", "beat perfect", "beat grid lock", "phrase locked")
+    found = [(name, promise) for name, text in texts.items() for promise in promises
+             if promise in re.sub(r"[\s-]+", " ", text).lower()]
+    assert found == []
+    for opening in (lead, readme.split("\n\n")[1]):
+        assert "four" in opening and "nine" in opening and "half a beat off" in opening, opening
+
+
 def test_every_link_and_picture_on_the_page_is_there(page):
     assert page.links
     for name, target in page.links:

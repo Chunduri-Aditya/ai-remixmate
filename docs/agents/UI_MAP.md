@@ -229,7 +229,7 @@ Page list and one line purposes: `DEVELOPING.md` section "Frontend pages". Each 
 - Component `SetBuilder`; children `EnergyArc`, `SetRow`, `RemixControls` under Settings.
 - User can: add songs from a pool, drag to reorder (dnd kit), remove, clear, export a numbered set.txt, auto sequence, render a chained mix.
 - Calls: `GET /library`, `POST /setlist/optimize` (tracks with title, artist, bpm, energy, camelot; reads the returned names), `POST /dj-chain` (songs plus the `RemixControls` values).
-- States: pool and set empty states; inline error; chain status line from the store. The set lives only in component state and is lost on navigation.
+- States: pool and set empty states; inline error; chain status line from the store, and under it the result's `warnings` (songs whose speed may be heard wrong, pairs whose beats may fall apart) when there are any. The set lives only in component state and is lost on navigation.
 - A chain is a `dj_remix` job with `meta.songs`; there is no chain job type.
 - One chain takes at most eight tracks (`scripts/api/schemas.py::DJChainRequest`); above that the button is off and the page says why.
 

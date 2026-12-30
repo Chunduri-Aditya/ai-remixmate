@@ -287,6 +287,64 @@ def test_the_result_says_when_a_pair_fits_badly(run, monkeypatch):
     assert warnings_for(_structure()) == []
 
 
+@pytest.mark.parametrize("task, args, pairs", [
+    (remix.task_dj_remix, ("A", "B"), ["A and B"]),
+    (remix.task_dj_chain, (["A", "B", "C"],), ["A and B", "B and C"]),
+])
+def test_the_result_says_when_the_beats_may_fall_apart(run, monkeypatch, task, args, pairs):
+    """The bars of B jump by half a beat, and there is no drum to tell where the beat
+    is (the stub songs are silent). Every pair with B in it gets the warning."""
+    from scripts.core import dj_analysis
+
+    slipped = _structure()
+    slipped.bars = [(t - 0.23, e - 0.23) if 17 <= i < 38 else (t, e) for i, (t, e) in enumerate(slipped.bars)]
+    real = _StubEngine.as_mix_engine
+
+    def warnings_with(second):
+        songs = iter([_structure(), second, _structure()])
+        monkeypatch.setattr(_StubEngine, "as_mix_engine",
+                            lambda self: real(self)._replace(analyze=lambda audio, sr: next(songs)))
+        return run(task, *args)[0]["warnings"]
+
+    assert warnings_with(_structure()) == []
+    said = warnings_with(slipped)
+    assert [any(pair in text and "half a beat" in text for text in said) for pair in pairs] == [True] * len(pairs)
+    assert len(said) == len(pairs)
+
+    def fails(*a, **k):
+        raise RuntimeError("no warning is worth a lost mix")
+
+    monkeypatch.setattr(dj_analysis, "beat_warnings", fails)       # not checked is not the same as on the beat
+    said = warnings_with(_structure())
+    assert ["could not be compared" in text for text in said] == [True] * len(pairs)
+
+
+@pytest.mark.parametrize("task, args", [
+    (remix.task_dj_remix, ("A", "B")),
+    (remix.task_dj_chain, (["A", "B", "C"],)),
+])
+def test_the_result_names_a_song_heard_at_the_wrong_speed(run, monkeypatch, task, args):
+    from scripts.core import dj_analysis
+
+    asked = []
+
+    def speed_warnings(names, songs, audios, sr):
+        assert len(names) == len(songs) == len(audios)
+        asked.extend(names)
+        return [f"The speed of {names[1]} may be heard wrong"]
+
+    monkeypatch.setattr(dj_analysis, "speed_warnings", speed_warnings)
+    assert run(task, *args)[0]["warnings"] == ["The speed of B may be heard wrong"]
+    assert asked == (["A", "B"] if task is remix.task_dj_remix else ["A", "B", "C"])
+
+    def fails(*a, **k):
+        raise RuntimeError("no warning is worth a lost mix")
+
+    monkeypatch.setattr(dj_analysis, "speed_warnings", fails)
+    (said,) = run(task, *args)[0]["warnings"]
+    assert "speed" in said and "could not be checked" in said
+
+
 # ---------------------------------------------------------------------------
 # A song that cannot be mixed fails with its name
 # ---------------------------------------------------------------------------

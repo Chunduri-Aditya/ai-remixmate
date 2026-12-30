@@ -121,6 +121,30 @@ def _transition_timeline(plan, struct_b) -> Dict[str, Any]:
     }
 
 
+def _beat_warnings(names, structures, audios, plans, sr: int) -> list:
+    """One sentence per song whose speed may be heard wrong, then one per pair of
+    neighbours whose beats may fall apart (MX-69). A check that fails says so: no
+    warning would read as "on the beat"."""
+    from scripts.core import dj_analysis
+
+    said: list = []
+    try:
+        said += dj_analysis.speed_warnings(names, structures, audios, sr)
+    except Exception as exc:   # a warning never fails a finished render
+        log.warning("speed_warnings failed for %s: %s", " → ".join(names), exc)
+        said.append("Whether the speed of each song was heard right could not be checked. "
+                    "Listen to the mix before you use it.")
+    for i, plan in enumerate(plans):
+        pair = slice(i, i + 2)
+        try:
+            said += dj_analysis.beat_warnings(names[pair], structures[pair], audios[pair], plan, sr)
+        except Exception as exc:
+            log.warning("beat_warnings failed for %s: %s", " → ".join(names[pair]), exc)
+            said.append(f"The beats of {names[i]} and {names[i + 1]} could not be compared. "
+                        "Listen to the part where they meet before you use the mix.")
+    return said
+
+
 def _should_use_stem_blend(
     has_stems_a: bool,
     has_stems_b: bool,
@@ -538,6 +562,7 @@ def task_dj_remix(
                                      plan.harmonic_score, plan.tempo_shift_ratio)
     except Exception as exc:   # non-critical: a warning never fails a finished render
         log.warning("mix_warnings failed for %s → %s: %s", song_a, song_b, exc)
+    pair_warnings += _beat_warnings([song_a, song_b], [struct_a, struct_b], [audio_a, audio_b], [plan], sr)
 
     log_audit("dj_remix_complete", resource=str(out_path), job_id=job_id,
               metadata={"song_a": song_a, "song_b": song_b, "stem_blend": use_stem_blend})
@@ -761,6 +786,8 @@ def task_dj_chain(
         "bpm_reference":   round(plans[0].bpm_a, 1),
         "bridge_beat":     bridge_beat_mode,
         "transitions":     transitions,
+        # Pairs whose beats may fall apart, in plain words; [] when none stands out
+        "warnings":        _beat_warnings(songs, structures, audios, plans, sr),
         "lufs":            round(quality_report.lufs_integrated, 1),
         "peak_dbfs":       round(quality_report.peak_dbfs, 1),
         "dr":              round(quality_report.dynamic_range_db, 1),

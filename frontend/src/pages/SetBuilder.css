@@ -330,6 +330,13 @@
   padding: var(--space-2) var(--space-3);
 }
 
+.sb-warnings {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--color-amber-500);
+  font-size: var(--text-xs);
+}
+
 /* Chips */
 .sb-chip {
   font-size: var(--text-xs);

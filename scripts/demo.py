@@ -4,11 +4,16 @@ scripts/demo.py: mix two songs with the real engine and check the result.
     ./scripts/demo.sh                       # two sample songs, made on the spot
     ./scripts/demo.sh first.mp3 second.mp3  # two songs of your own
     ./scripts/demo.sh --split first.mp3 second.mp3  # the same, split into stems first
+    ./scripts/demo.sh --silence 0.48        # the sample songs, another silence before song B
 
 The sample songs are computed here with numpy, so there is nothing to download
 and nothing to license. Because the demo builds them, it knows their true tempo,
 key and beat times, and can check the finished mix against the truth. The mix
 itself is rendered by task_dj_remix, the function behind POST /dj-remix.
+
+One run proves one case. The silence before each song is fixed, and with another
+one the beat can be heard wrong and the check fails: try --silence. Nine of them in
+one table: .venv/bin/python -m scripts.benchmarks.beat_slip silences
 
 Everything is written to runs/demo (ignored by git), or to the folder given with
 --out. The library, outputs and data folders of the app are not touched.
@@ -299,7 +304,12 @@ def _check(res: dict, mix: np.ndarray, out: Path) -> bool:
     plain, _ = master_mix(plain_fade(true_start, seconds), sr=SR, target_lufs=-14.0)
     sf.write(str(out / "plain_fade.wav"), plain, SR, subtype="PCM_16")
 
-    beats = range(-8, (res["transition_bars"] + 16) * 4 + 1)
+    # Up to 16 bars after the overlap, or as far as the song goes when it came in late
+    last = min((res["transition_bars"] + 16) * 4, int((min(len(mix), len(plain)) / SR - true_start) * 4 / bar - 4.5))
+    if last < (res["transition_bars"] + 2) * 4:
+        print("\nSong B came in so late that too little of it is left to check. CHECKS FAILED")
+        return False
+    beats = range(-8, last + 1)
     rows = {}
     for name, audio in (("RemixMate", mix), ("plain fade", plain)):
         tail = audio[int((true_start + seconds + bar) * SR):]
@@ -331,12 +341,20 @@ def main() -> int:
     ap.add_argument("--split", action="store_true",
                     help="split your own songs into separate instruments first, so each one fades on its own "
                          "and the key can be matched (the first use downloads an 80 MB model)")
+    ap.add_argument("--silence", type=float,
+                    help="seconds of silence before the second sample song, 0 to 10 (default 1.1)")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "demo", help="output folder (default runs/demo)")
     args = ap.parse_args()
     if len(args.songs) not in (0, 2):
         ap.error("give two audio files, or none to use the sample songs")
     if args.bars not in range(8, 65, 8):
         ap.error(f"--bars must be a multiple of 8 from 8 to 64, not {args.bars}")
+    if args.silence is not None:
+        if args.songs:
+            ap.error("--silence is for the two sample songs, not for your own")
+        if not 0 <= args.silence <= 10:
+            ap.error(f"--silence must be 0 to 10 seconds, not {args.silence}")
+        SAMPLES["Sample B"]["lead_in"] = args.silence
     for song in args.songs:
         if not song.is_file():
             ap.error(f"no such file: {song}")

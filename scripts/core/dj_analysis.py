@@ -1076,3 +1076,116 @@ def mix_warnings(names: Sequence[str], songs: Sequence[SongStructure],
         if _bar_drift(song) > _BAR_DRIFT_S:
             found.append(f"The tempo of {name} is not steady, so its beat can drift away from the other song's.")
     return found
+
+
+# The beat check, in beats unless it says otherwise. Set on made up songs only.
+_LOW_DRUM_HZ = 75.0         # the kick drum reaches down here, few bass notes do
+_LOW_DRUM_FLOOR_DB = -25.0  # a song with less than this below 75 Hz has no low drum to follow
+_CLEAR_DRUM = 0.55          # share of the low hits that fall in one place of the beat
+_DRUM_LAG = 0.12            # the low end of a kick swells this long after the beat it marks
+_DRUMS_APART = 0.15         # two drums this far apart are heard as two
+_OFF_THE_BEAT = 0.20        # one drum this far from its own song's bars
+
+
+def _around(beats: float) -> float:
+    """A distance along the beat, whole beats left out: 0 to 0.5."""
+    return abs((beats + 0.5) % 1.0 - 0.5)
+
+
+def _low_drum(audio: np.ndarray, sr: int, at: float, bpm: float) -> Tuple[float, float]:
+    """Where in the beat the low drum hits near `at`, and how clearly.
+
+    Counts at a steady `bpm` from `at`, 32 beats each way, and adds up how much
+    the lowest band swells at each place of the beat. Returns the place (0 to 1
+    beat after the count) and the share of the swelling that falls there; a
+    share of 0 means that there is next to nothing that low.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    first = max(0, int((at - 32 * 60.0 / bpm) * sr))
+    part = np.asarray(audio[first:int((at + 32 * 60.0 / bpm) * sr)], dtype=np.float64)
+    hop, bins = sr // 100, 20
+    frames = len(part) // hop
+    if frames < bins:
+        return 0.0, 0.0
+    low = sosfiltfilt(butter(4, _LOW_DRUM_HZ, "low", fs=sr, output="sos"), part)
+    if np.mean(low ** 2) <= 10.0 ** (_LOW_DRUM_FLOOR_DB / 10.0) * np.mean(part ** 2):
+        return 0.0, 0.0
+    level = np.sqrt(np.mean(low[:frames * hop].reshape(frames, hop) ** 2, axis=1))
+    swell = np.maximum(0.0, np.diff(level, prepend=level[0]))
+    beat = ((first + np.arange(frames) * hop) / sr - at) * bpm / 60.0
+    places = np.bincount(np.round(beat % 1.0 * bins).astype(int) % bins, weights=swell, minlength=bins)
+    near = np.arange(-2, 3)
+    best = max(range(bins), key=lambda k: places[(k + near) % bins].sum())
+    hits = places[(best + near) % bins]
+    return float((best + hits @ near / hits.sum()) / bins % 1.0), float(hits.sum() / places.sum())
+
+
+def _bars_slip(song: SongStructure) -> bool:
+    """True when the bars jump by about half a beat somewhere, so that some of them
+    must be off the beat. A jump by whole beats does not count."""
+    from scipy.ndimage import median_filter
+
+    lengths = np.diff([start for start, _ in song.bars])
+    if len(lengths) < 4:
+        return False
+    usual = median_filter(lengths, 9, mode="nearest")
+    extra = lengths - usual
+    extra[np.abs(extra) < 0.02 * usual] = 0.0          # the grain of the beat times
+    moved = np.concatenate([[0.0], np.cumsum(extra)]) / (float(np.median(lengths)) / 4.0)
+    return any(_around(a - b) > 0.25 for a in moved for b in moved)
+
+
+def beat_warnings(names: Sequence[str], songs: Sequence[SongStructure], audios: Sequence[np.ndarray],
+                  plan: TransitionPlan, sr: int) -> List[str]:
+    """Whether the beats of the two songs may fall apart where they meet; empty when not.
+
+    The beat tracker can sit half a beat off for a stretch of a song (MX-69). This
+    does not correct it. It listens for the low drum at both cues: when both are
+    clear, they must fall in the same place of the beat. When one is not, the other
+    must sit on its own song's bars, and the song without a clear drum must have
+    bars that never jump by half a beat.
+    """
+    drums = [_low_drum(audio, sr, at, song.bpm)
+             for audio, song, at in zip(audios, songs, (plan.exit_time_a, plan.entry_time_b), strict=True)]
+    if all(clear >= _CLEAR_DRUM for _, clear in drums):
+        apart = _around(drums[0][0] - drums[1][0]) > _DRUMS_APART
+    else:
+        apart = any(_around(place - _DRUM_LAG) > _OFF_THE_BEAT if clear >= _CLEAR_DRUM else _bars_slip(song)
+                    for (place, clear), song in zip(drums, songs, strict=True))
+    if not apart:
+        return []
+    return [f"The beats of {names[0]} and {names[1]} may be up to half a beat apart where they meet. "
+            "Listen to that part before you use the mix."]
+
+
+# How alike the sound attacks are 2 2/3 beats later (1 is a perfect repeat). Set on made up songs only.
+_ODD_REPEAT = 0.67
+
+
+def speed_warnings(names: Sequence[str], songs: Sequence[SongStructure], audios: Sequence[np.ndarray],
+                   sr: int) -> List[str]:
+    """Which songs may have been heard at two thirds of their speed; empty when none.
+
+    That happens to fast music: 174 beats per minute heard as 116. A true bar is
+    then 2 2/3 of the beats that were heard, and the drums repeat after it. At the
+    right speed that place lies between the beats and little repeats there, unless
+    the song runs in triplets. This does not correct the speed.
+    """
+    found = []
+    for name, song, audio in zip(names, songs, audios, strict=True):
+        if not np.any(audio):
+            continue
+        import librosa
+
+        attacks = librosa.onset.onset_strength(y=np.asarray(audio, dtype=np.float32), sr=sr, hop_length=512)
+        attacks = attacks - attacks.mean()
+        lag = round(160.0 / song.bpm * sr / 512)       # 2 2/3 beats
+        power = float(attacks @ attacks) / len(attacks)
+        if power <= 0.0 or len(attacks) <= 2 * lag:
+            continue
+        again = max(float(attacks[:-k] @ attacks[k:]) / (len(attacks) - k) for k in range(lag - 2, lag + 3))
+        if again > _ODD_REPEAT * power:
+            found.append(f"The speed of {name} may be heard wrong: {song.bpm:.0f} beats per minute, while its drums "
+                         f"repeat as if it had {song.bpm * 1.5:.0f}. Then its beat does not fit the other song's.")
+    return found

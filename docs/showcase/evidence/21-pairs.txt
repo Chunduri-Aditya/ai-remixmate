@@ -1,0 +1,38 @@
+Pairs of drawn songs: how often a mix is off the beat, and whether the program says so. 2026-12-30, branch
+build/gaps-2026-12-29. "warned" is what the program says without knowing the truth.
+
+The limits of both warnings were set on other songs (three earlier draws). Seed 2 was drawn once, after the last change
+to them. The songs are computed: 14 house, 6 drum and bass, 5 techno, 5 in triplets, 4 hip hop, 4 trap, 2 without drums.
+Some are there to provoke a false warning: a bass as deep as the kick drum off the beat, triplets, no drum. The shares
+follow from how the songs were drawn. They are counts on made up songs, not rates for real music.
+
+What it shows:
+- Of 136 pairs about half a beat apart, 135 were warned about and 1 was not.
+- The cost: of 457 pairs on the beat, 68 were warned about for nothing.
+- All 6 songs whose speed was heard wrong were named, and none of the other 34, the 5 in triplets included.
+- The bars are often wrong. Bar 1 met bar 1 in 43 of 134 pairs without a pickup and in 87 of 461 with one. Luck alone
+  would give one in four. The program warns about none of this.
+
+The first line of the output, a warning of the locked down shell it ran in, is left out.
+
+$ .venv/bin/python -m scripts.benchmarks.beat_slip pairs --seed 2
+
+40 songs drawn from seed 2                                         songs   warned
+  speed heard right, or at half or double                           34     0
+  speed heard wrong                                                  6     6
+    dnb, 171.2 beats per minute, heard as 114.8
+    dnb, 168.1 beats per minute, heard as 112.4
+    dnb, 172.1 beats per minute, heard as 115.3
+    dnb, 176.8 beats per minute, heard as 117.9
+    dnb, 175.3 beats per minute, heard as 117.0
+    dnb, 168.4 beats per minute, heard as 113.9
+
+881 pairs with speeds at most 8 percent apart                    pairs   warned
+  on the beat (0.1 beat or less apart)                             457    68
+  between (0.1 to 0.25 beat apart)                                   2     2
+  about half a beat apart (more than 0.25)                         136   135
+  the speed of a song was heard wrong                              286   286
+
+Speeds heard right: is bar 1 of one song on bar 1 of the other?   pairs   yes
+  no pickup                                                        134    43
+  a pickup in one or both                                          461    87

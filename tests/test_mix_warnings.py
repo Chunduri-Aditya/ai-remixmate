@@ -8,10 +8,18 @@ says how often a warning is right on real music.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
-from scripts.core.dj_analysis import SongStructure, analyze_structure, mix_warnings
+from scripts.core.dj_analysis import (
+    SongStructure,
+    analyze_structure,
+    beat_warnings,
+    mix_warnings,
+    speed_warnings,
+)
 
 SR = 44100
 NAMES = ("First", "Second")
@@ -89,3 +97,79 @@ def test_the_beat_tracker_hears_a_tempo_that_climbs():
     assert mix_warnings(NAMES, (steady, sample), 1.0, 1.0) == []
     (text,) = mix_warnings(NAMES, (steady, climbing), 1.0, 1.0)
     assert "Second" in text and "not steady" in text
+
+
+# ---------------------------------------------------------------------------
+# Half a beat off: the drums of the two songs do not fall together
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def demo_songs():
+    """The two songs of the demo: name, audio, true start of bar 1, seconds per beat."""
+    from scripts.demo import SAMPLES, make_song
+
+    return [(name, sum(make_song(**spec).values()), spec["lead_in"], 60.0 / spec["bpm"])
+            for name, spec in SAMPLES.items()]
+
+
+def _beat_warnings(songs, grid_off, stretch=(slice(None), slice(None))):
+    """What is said when the bars of each song were heard `grid_off` beats from the
+    truth, over the bars in `stretch`. Song A leaves at bar 40, song B enters at bar 8."""
+    structures = []
+    for (_, audio, one, beat), off, where in zip(songs, grid_off, stretch, strict=True):
+        starts = one + np.arange(48) * 4 * beat
+        starts[where] += off * beat
+        structures.append(SongStructure(bpm=60.0 / beat, duration=len(audio) / SR,
+                                        bars=[(t, t + 4 * beat) for t in starts]))
+    a, b = structures
+    plan = SimpleNamespace(exit_time_a=a.bars[40][0], entry_time_b=b.bars[8][0])
+    return beat_warnings([s[0] for s in songs], structures, [s[1] for s in songs], plan, SR)
+
+
+def test_drums_that_fall_together_get_no_warning(demo_songs):
+    assert _beat_warnings(demo_songs, (0.0, 0.0)) == []
+    assert _beat_warnings(demo_songs, (-0.06, 0.06)) == []       # what the beat tracker is off by on a good day
+
+
+@pytest.mark.parametrize("grid_off", [(-0.5, 0.0), (0.0, -0.46), (0.0, 0.5), (0.25, 0.0)])
+def test_drums_that_fall_apart_are_named(demo_songs, grid_off):
+    (text,) = _beat_warnings(demo_songs, grid_off)
+    assert "half a beat" in text and "Sample A" in text and "Sample B" in text
+
+
+def test_a_slip_away_from_the_cue_does_not_matter(demo_songs):
+    """Both demo songs slip somewhere, and the demo mix is on the beat all the same."""
+    assert _beat_warnings(demo_songs, (-0.46, -0.46), (slice(17, 38), slice(19, None))) == []
+
+
+def test_without_a_low_drum_the_bars_decide(demo_songs):
+    """No drum to compare: bars that jump by half a beat somewhere are a reason to
+    warn, steady bars are not, and neither is a jump by a whole beat."""
+    names, _, ones, beats = zip(*demo_songs, strict=True)
+    quiet = [(n, np.zeros(100 * SR, dtype=np.float32), one, beat) for n, one, beat in zip(names, ones, beats, strict=True)]
+    assert _beat_warnings(quiet, (0.0, 0.0)) == []
+    assert _beat_warnings(quiet, (1.0, 0.0), (slice(17, None), slice(None))) == []
+    (text,) = _beat_warnings(quiet, (-0.46, 0.0), (slice(17, 38), slice(None)))
+    assert "half a beat" in text
+
+
+# ---------------------------------------------------------------------------
+# A speed heard at two thirds of the true one
+# ---------------------------------------------------------------------------
+
+@pytest.mark.dj_analysis
+def test_a_fast_song_heard_too_slowly_is_named():
+    from scripts.core.beat_synth import render_beat
+
+    def said(true_bpm, genre, heard_bpm):
+        drums = render_beat(true_bpm, genre=genre, bars=24, sr=SR, intensity=1.0, build_up=False)
+        good = render_beat(120.0, genre="house", bars=24, sr=SR, intensity=1.0, build_up=False)
+        return speed_warnings(NAMES, (SongStructure(bpm=120.0, duration=48.0), SongStructure(bpm=heard_bpm, duration=40.0)),
+                              (good, drums), SR)
+
+    (text,) = said(174.0, "dnb", 116.0)
+    assert "Second" in text and "174" in text and "116" in text
+    for bpm, genre in ((174.0, "dnb"), (126.0, "house"), (140.0, "trap"), (92.0, "hiphop")):
+        assert said(bpm, genre, bpm) == []
+    silent = np.zeros(20 * SR, dtype=np.float32)
+    assert speed_warnings(NAMES, (STEADY, STEADY), (silent, silent[: SR // 2]), SR) == []

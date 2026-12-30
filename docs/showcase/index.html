@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>AI RemixMate: joins two songs on the beat</title>
+<title>AI RemixMate: mixes two songs and warns when the beat may be off</title>
 <style>
   :root { --bg: #ffffff; --ink: #1b1b1b; --soft: #5c5c5c; --line: #e2e2e2; --code: #f5f5f5; --accent: #1d6ac4; }
   @media (prefers-color-scheme: dark) {
@@ -48,11 +48,11 @@
 <main>
 
 <h1>AI RemixMate</h1>
-<p class="lead">It joins two songs the way a DJ does: on the beat, in a key that fits, with no gap.</p>
+<p class="lead">It joins two songs the way a DJ would. It aims for the beat, for a key that fits and for no gap. It does not always hit the beat: with the two songs of this page and nine different silences before the second one, four of the mixes came out about half a beat off. It gave a warning for those four.</p>
 
 <h2>The problem</h2>
 <p>Picture someone making the music for a house party. They have good songs, but no DJ. Each song ends, the room goes quiet, and the next song starts at a different speed.</p>
-<p>Most music players can fade one song into the next. A fade does not listen to the beat, though. For a few seconds two drummers play at two speeds, and it sounds like a mistake.</p>
+<p>A plain fade from one song into the next does not listen to the beat. For a few seconds two drummers play at two speeds, and it sounds like a mistake.</p>
 <p>A DJ fixes this by hand. That takes equipment, a trained ear and a lot of practice.</p>
 
 <h2>What it does</h2>
@@ -98,6 +98,7 @@
 <p>This one command makes two short sample songs, mixes them with the real engine and then checks the result:</p>
 <pre><code>./scripts/demo.sh</code></pre>
 <p>The sample songs are computed on the spot, so there is nothing to download. It also means that their true speed, key and beat times are known, and the finished file can be checked against them.</p>
+<p><strong>One run proves one case.</strong> With the same two songs and another silence before the second one, the mix can land half a beat off. Of nine silences that were tried, four came out like that. The program does not correct it; it gave a warning for those four and for none of the other five (<a href="evidence/19-silences.txt">table</a>). To see one of the four, run <code>./scripts/demo.sh --silence 0.48</code>.</p>
 
 <h3>Hear it</h3>
 <p>The two sample songs are computed tones and drum sounds, not recordings, so they sound plain. What to listen for is the beat.</p>
@@ -185,10 +186,12 @@ Mix: runs/demo/mix.wav (2:25, made in 49 s)</code></pre>
 <h2>What it does not do yet</h2>
 <ul>
   <li><strong>The proof above uses simple, computer made songs.</strong> Real recordings are harder. The mixing was checked by measurement on made up songs only, not yet by a person listening to real ones.</li>
-  <li><strong>It mixes any pair you give it.</strong> When two songs clash, the full app keeps the time they play together short. It tells you when the keys clash, when the second song has to change its speed by more than 8 percent, or when a song does not keep a steady tempo. The choice stays yours. These limits were set with made up songs, so on real ones it may warn too often or too rarely. For a mix of three or more songs it gives no such warning.</li>
+  <li><strong>It mixes any pair you give it.</strong> When two songs clash, the full app keeps the time they play together short. It tells you when the keys clash, when the second song has to change its speed by more than 8 percent, or when a song does not keep a steady tempo. The choice stays yours. These limits were set with made up songs, so on real ones it may warn too often or too rarely. For a mix of three or more songs it gives only two kinds of warning: about beats that may fall apart, and about a speed that may be heard wrong.</li>
   <li><strong>It expects a steady beat.</strong> It uses one speed for the whole song, so a live band that speeds up and slows down will drift. It warns you about such a song, but it does not correct it.</li>
-  <li><strong>It can count from the wrong beat.</strong> If a song opens with a few notes before its first full bar, the beats will line up but the bars may not. A free add on that listens for the bars is supported, but it is not installed and was not tried with the real thing.</li>
-  <li><strong>It can slip off the beat inside a song.</strong> In both sample songs it puts a run of bars about half a beat too early, starting soon after the melody joins the bass. The mix above is on the beat because the two bars it uses, where it leaves the first song and where it enters the second, were heard right. In another mix they may not be, and the program does not notice (<a href="evidence/final-check2-demo.txt">record</a>).</li>
+  <li><strong>It can count from the wrong beat.</strong> It takes the first beat it hears for the first beat of a bar. If a song opens with a few notes before its first full bar, the beats may line up while the bars do not, and nothing warns you. In a count on made up songs the bars met in 87 of 461 such pairs, and in only 43 of 134 pairs without such notes (<a href="evidence/21-pairs.txt">record</a>). A free add on that listens for the bars is supported, but it is not installed and was not tried with the real thing.</li>
+  <li><strong>It can slip off the beat inside a song.</strong> In both sample songs it puts a run of bars about half a beat too early, starting soon after the melody joins the bass. The mix above is on the beat because the two bars it uses, where it leaves the first song and where it enters the second, were heard right. In another mix they may not be (<a href="evidence/final-check2-demo.txt">record</a>). The program does not correct this. It warns when the beats of the two songs may be up to half a beat apart where they meet. That warning is not complete and not always right: on two sets of made up songs it missed 1 of 136 and 3 of 32 pairs about half a beat apart, and it came for 68 of 457 and 87 of 470 pairs that were on the beat (<a href="evidence/21-pairs.txt">first set</a>, <a href="evidence/22-pairs-seed1.txt">second set</a>). These are counts, not rates, and the songs and the limits of the warnings come from the same author. The whole count is in the <a href="../STUDY.md">study</a>.</li>
+  <li><strong>It can hear fast music at the wrong speed.</strong> A song of about 170 beats per minute can be heard at two thirds of that. Its beat then fits the other song nowhere. The program names such a song, but it does not correct its speed. It can also name a song that it heard right, when the song runs in triplets (three notes to a beat): of 40 such songs, made up to provoke it, it named 17 (<a href="evidence/24-speed-cost.txt">record</a>).</li>
+  <li><strong>It does not listen for singing.</strong> How much is sung counts in the scores it gives a pair, but not when it chooses where one song leaves and the other comes in. Nothing keeps a mix from cutting into a sung line.</li>
   <li><strong>It uses only the first three minutes of each song.</strong> It never leaves the first song later than that, and a longer second song fades out there (<a href="evidence/final-check2-demo.txt">record</a>). The limit is a setting. It also holds for a mix of three or more songs.</li>
   <li><strong>A mix of three or more songs is simpler.</strong> There, songs are blended whole, even if their instruments have been split.</li>
   <li><strong>The automatic effect skips split songs.</strong> An echo, filter or reverb that you pick for the handover is always used. If you leave the choice to the program, it adds an effect only when the songs are blended whole, not when both have been split into instruments.</li>
